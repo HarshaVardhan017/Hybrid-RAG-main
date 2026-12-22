@@ -94,7 +94,8 @@ def split_into_chunks(text: str, source: str, doc_name: str, page_number: Option
     Returns:
         List[int]: List of chunk_ids added to storage.
     """
-    chunks = chunk_text(text)
+    # Drop chunks without a single word character: BM25 gets no tokens from them
+    chunks = [chunk for chunk in chunk_text(text) if re.search(r"\w", chunk)]
         
     # Store chunks
     chunk_ids = []

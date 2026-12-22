@@ -25,6 +25,8 @@ def handle_index_pdf(pdf_files):
         name = getattr(pdf, "name", "uploaded_pdf")
         ids = ingest_pdf(pdf.name, name)
         count += len(ids)
+    if count == 0:
+        return "Nothing was indexed: no text could be extracted."
     indexer.build_index()
     return f"Indexed {len(pdf_files)} PDFs, resulting in {count} chunks. Index built."
 
@@ -32,6 +34,8 @@ def handle_index_text(text: str):
     if not text.strip():
         return "Empty text."
     ids = ingest_text(text, "Raw Text")
+    if not ids:
+        return "Nothing was indexed: no text could be extracted."
     indexer.build_index()
     return f"Indexed text into {len(ids)} chunks. Index built."
 
@@ -39,6 +43,8 @@ def handle_index_url(url: str):
     if not url.strip():
         return "Empty URL."
     ids = ingest_url(url)
+    if not ids:
+        return "Nothing was indexed: no text could be extracted."
     indexer.build_index()
     return f"Indexed URL into {len(ids)} chunks. Index built."
 
