@@ -78,7 +78,7 @@ Navigate to the **Query** tab.
 ## Configuration Tuning
 All system hyperparameters can be adjusted within `rag_hybrid/config.py`.
 
-- `CHUNK_SIZE` and `CHUNK_OVERLAP` (Default: 500, 100)
+- `CHUNK_SIZE` and `CHUNK_OVERLAP` in embedding-model tokens (Default: 200, 40). Keep `CHUNK_SIZE` at 254 or below for `all-MiniLM-L6-v2`.
 - `TOP_K_LEXICAL` and `TOP_K_SEMANTIC` (Default: 10, 10)
 - `TOP_K_FUSED` to send to reranker (Default: 10)
 - `TOP_K_RERANK` to send to Gemini (Default: 5)

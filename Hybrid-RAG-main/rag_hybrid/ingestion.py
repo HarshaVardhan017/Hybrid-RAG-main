@@ -2,18 +2,88 @@ import re
 import requests
 from bs4 import BeautifulSoup
 import pdfplumber
-from typing import List, Dict, Any, Optional
+from transformers import AutoTokenizer
+from typing import List, Optional, Tuple
 
-from rag_hybrid.config import CHUNK_SIZE, CHUNK_OVERLAP
+from rag_hybrid.config import CHUNK_SIZE, CHUNK_OVERLAP, EMBEDDING_MODEL_NAME
 from rag_hybrid.utils import get_logger, normalize_text
 from rag_hybrid.storage import storage
 
 logger = get_logger(__name__)
 
+tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME)
+
+def _count_word_tokens(text: str) -> List[Tuple[str, int]]:
+    """
+    Returns (word, token_count) pairs. A single "word" longer than CHUNK_SIZE
+    tokens (e.g. text written without spaces) is halved until each piece fits.
+    """
+    words = text.split()
+    if not words:
+        return []
+
+    token_ids = tokenizer(words, add_special_tokens=False, verbose=False)["input_ids"]
+    units = []
+    for word, ids in zip(words, token_ids):
+        if len(ids) > CHUNK_SIZE and len(word) > 1:
+            mid = len(word) // 2
+            units += _count_word_tokens(word[:mid]) + _count_word_tokens(word[mid:])
+        else:
+            units.append((word, len(ids)))
+    return units
+
+def chunk_text(text: str) -> List[str]:
+    """
+    Splits text into chunks of at most CHUNK_SIZE tokens, with up to
+    CHUNK_OVERLAP tokens repeated between neighbouring chunks.
+
+    A paragraph is kept whole when it fits in one chunk and the current chunk is
+    already at least half full. Otherwise it is split between words.
+    """
+    chunks: List[str] = []
+    current: List[Tuple[str, int]] = []
+    current_len = 0
+
+    def flush(next_len: int):
+        """Saves the current chunk and starts the next one with the overlap."""
+        nonlocal current, current_len
+        chunks.append(" ".join(word for word, _ in current))
+
+        # The overlap must leave room for what comes next
+        budget = min(CHUNK_OVERLAP, CHUNK_SIZE - next_len)
+        overlap: List[Tuple[str, int]] = []
+        overlap_len = 0
+        for word, n_tokens in reversed(current):
+            if overlap_len + n_tokens > budget:
+                break
+            overlap.append((word, n_tokens))
+            overlap_len += n_tokens
+        current, current_len = overlap[::-1], overlap_len
+
+    # Paragraph-aware split
+    for para in re.split(r'\n\s*\n', text):
+        units = _count_word_tokens(normalize_text(para))
+        para_len = sum(n_tokens for _, n_tokens in units)
+
+        if (current_len >= CHUNK_SIZE // 2
+                and para_len <= CHUNK_SIZE
+                and current_len + para_len > CHUNK_SIZE):
+            flush(para_len)
+
+        for word, n_tokens in units:
+            if current and current_len + n_tokens > CHUNK_SIZE:
+                flush(n_tokens)
+            current.append((word, n_tokens))
+            current_len += n_tokens
+
+    if current:
+        chunks.append(" ".join(word for word, _ in current))
+
+    return chunks
+
 def split_into_chunks(text: str, source: str, doc_name: str, page_number: Optional[int] = None) -> List[int]:
     """
-    Splits text into paragraph-aware chunks and stores them.
-    Approximates tokens by word count.
+    Splits text into token-limited, paragraph-aware chunks and stores them.
     
     Args:
         text (str): Raw text to chunk.
@@ -24,39 +94,7 @@ def split_into_chunks(text: str, source: str, doc_name: str, page_number: Option
     Returns:
         List[int]: List of chunk_ids added to storage.
     """
-    # Paragraph-aware split
-    paragraphs = re.split(r'\n\s*\n', text)
-    chunks = []
-    
-    current_chunk_words = []
-    current_length = 0
-    
-    for para in paragraphs:
-        para = normalize_text(para)
-        if not para:
-            continue
-            
-        words = para.split()
-        para_len = len(words)
-        
-        # If adding this paragraph exceeds CHUNK_SIZE
-        if current_length + para_len > CHUNK_SIZE and current_chunk_words:
-            # Save the current chunk
-            chunk_text = " ".join(current_chunk_words)
-            chunks.append(chunk_text)
-            
-            # Start new chunk with overlap
-            # Determine overlap size in words
-            overlap_words = current_chunk_words[-CHUNK_OVERLAP:] if CHUNK_OVERLAP > 0 and len(current_chunk_words) > CHUNK_OVERLAP else current_chunk_words
-            current_chunk_words = overlap_words + words
-            current_length = len(current_chunk_words)
-        else:
-            current_chunk_words.extend(words)
-            current_length += para_len
-            
-    if current_chunk_words:
-        chunk_text = " ".join(current_chunk_words)
-        chunks.append(chunk_text)
+    chunks = chunk_text(text)
         
     # Store chunks
     chunk_ids = []
