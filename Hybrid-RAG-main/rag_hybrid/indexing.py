@@ -1,3 +1,4 @@
+import re
 import faiss
 from rank_bm25 import BM25Okapi
 import numpy as np
@@ -60,7 +61,7 @@ class Indexer:
             
             self.index_to_chunk_id.append(chunk_id)
             texts.append(text)
-            tokenized_texts.append(text.split()) # Basic whitespace tokenization for BM25
+            tokenized_texts.append(re.findall(r"\w+", text.lower())) # Lowercased, punctuation-free tokens for BM25
             
             if chunk_id not in self.embedding_cache:
                 embeddings_to_compute.append(text)

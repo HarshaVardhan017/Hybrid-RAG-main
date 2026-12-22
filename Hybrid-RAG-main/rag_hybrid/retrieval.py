@@ -1,3 +1,4 @@
+import re
 import numpy as np
 from typing import Dict
 
@@ -22,7 +23,7 @@ def retrieve_lexical(query: str, top_k: int = TOP_K_LEXICAL) -> Dict[int, float]
         logger.warning("Index not built yet.")
         return {}
 
-    tokenized_query = query.split()
+    tokenized_query = re.findall(r"\w+", query.lower())
     scores = indexer.bm25_index.get_scores(tokenized_query)
     
     # Get top_k indices corresponding to highest scores
