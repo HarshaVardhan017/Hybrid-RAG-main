@@ -1,6 +1,6 @@
 import os
 import google.generativeai as genai
-from typing import List
+from typing import List, Optional
 
 from rag_hybrid.config import GEMINI_MODEL_NAME, GENERATION_TEMPERATURE, MAX_OUTPUT_TOKENS
 from rag_hybrid.utils import get_logger
@@ -8,14 +8,15 @@ from rag_hybrid.storage import storage
 
 logger = get_logger(__name__)
 
-def generate_answer(api_key: str, query: str, retrieved_chunk_ids: List[int]) -> str:
+def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List[int]]) -> str:
     """
-    Generates an answer using Gemini based solely on the provided chunk IDs.
+    Generates an answer using Gemini, based solely on the provided chunk IDs if given.
     
     Args:
         api_key: The Gemini API key.
         query: The user's question.
-        retrieved_chunk_ids: List of chunk IDs returned by the reranker.
+        retrieved_chunk_ids: Chunk IDs to use as context, or None to answer
+            from the model's own knowledge (llm_only mode).
         
     Returns:
         The generated answer string.
@@ -26,17 +27,21 @@ def generate_answer(api_key: str, query: str, retrieved_chunk_ids: List[int]) ->
         
     genai.configure(api_key=api_key.strip())
     
-    context_str = ""
-    for chunk_id in retrieved_chunk_ids:
-        chunk = storage.get_chunk(chunk_id)
-        if chunk:
-            context_str += f"[Chunk ID {chunk_id}]\n{chunk['text']}\n\n"
+    if retrieved_chunk_ids is None:
+        sys_instruction = "You are a precise question answering assistant."
+        prompt = f"System:\n{sys_instruction}\n\nQuestion:\n{query}\n\nInstructions:\nIf you don't know the answer, say so."
+    else:
+        context_str = ""
+        for chunk_id in retrieved_chunk_ids:
+            chunk = storage.get_chunk(chunk_id)
+            if chunk:
+                context_str += f"[Chunk ID {chunk_id}]\n{chunk['text']}\n\n"
             
-    if not context_str.strip():
-        return "No context retrieved to answer the question."
+        if not context_str.strip():
+            return "No context retrieved to answer the question."
         
-    sys_instruction = "You are a precise question answering assistant. Use only the provided context."
-    prompt = f"System:\n{sys_instruction}\n\nContext:\n{context_str}Question:\n{query}\n\nInstructions:\nCite chunk IDs. If insufficient information, say so."
+        sys_instruction = "You are a precise question answering assistant. Use only the provided context."
+        prompt = f"System:\n{sys_instruction}\n\nContext:\n{context_str}Question:\n{query}\n\nInstructions:\nCite chunk IDs. If insufficient information, say so."
     
     generation_config = genai.types.GenerationConfig(
         temperature=GENERATION_TEMPERATURE,
