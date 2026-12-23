@@ -34,14 +34,25 @@ def load_triplets(path: str) -> List[Dict[str, str]]:
             rows.append({key: row[key].strip() for key in FIELDS})
     return rows
 
-def split_by_positive(rows: List[Dict[str, str]], test_fraction: float, seed: int) -> Tuple[list, list]:
+def split_triplets(rows: List[Dict[str, str]], test_fraction: float, seed: int) -> Tuple[list, list]:
     """
-    Splits into (train, test). All rows sharing a positive chunk stay on one side,
-    so the test chunks are never trained on as positives.
+    Splits into (train, test). Rows that share a query or a positive chunk stay on
+    the same side, so neither test queries nor test positives are trained on.
     """
-    groups: Dict[str, list] = {}
+    parent: Dict[tuple, tuple] = {}
+
+    def root(node):
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
     for row in rows:
-        groups.setdefault(row["positive"], []).append(row)
+        parent[root(("query", row["query"]))] = root(("positive", row["positive"]))
+
+    groups: Dict[tuple, list] = {}
+    for row in rows:
+        groups.setdefault(root(("query", row["query"])), []).append(row)
     keys = list(groups)
     random.Random(seed).shuffle(keys)
 
@@ -49,7 +60,7 @@ def split_by_positive(rows: List[Dict[str, str]], test_fraction: float, seed: in
     for key in keys:
         (test if len(test) < test_fraction * len(rows) else train).extend(groups[key])
     if not train or not test:
-        raise ValueError("Need more distinct positive chunks to make a train and test split.")
+        raise ValueError("Need more unrelated queries to make a train and test split.")
     return train, test
 
 def evaluate(model, test_rows: List[Dict[str, str]], corpus: List[str]) -> Dict[str, float]:
@@ -120,7 +131,7 @@ def main():
     from sentence_transformers import SentenceTransformer
 
     rows = load_triplets(args.data)
-    train_rows, test_rows = split_by_positive(rows, args.test_fraction, args.seed)
+    train_rows, test_rows = split_triplets(rows, args.test_fraction, args.seed)
     corpus = list(dict.fromkeys(r[key] for r in rows for key in ("positive", "negative")))
     logger.info(f"{len(train_rows)} training rows, {len(test_rows)} test rows, {len(corpus)} chunks")
 

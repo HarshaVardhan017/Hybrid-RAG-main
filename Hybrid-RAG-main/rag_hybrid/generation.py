@@ -14,11 +14,16 @@ from rag_hybrid.storage import storage
 logger = get_logger(__name__)
 
 BACKENDS = ("gemini", "local")
+ANSWER_STYLES = ("cited", "short")
+
+SHORT_ANSWER = ("Instructions:\nReply with only the answer (a name, date, number, short phrase, yes or no), "
+                "with no explanation and no citations. ")
 
 class GenerationError(RuntimeError):
     """No answer could be generated. The message is safe to show to the user."""
 
-def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]]) -> Tuple[str, str]:
+def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]],
+                 answer_style: str = "cited") -> Tuple[str, str]:
     """
     Builds the prompt shared by every backend.
 
@@ -26,13 +31,17 @@ def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]]) -> Tuple[
         query: The user's question.
         retrieved_chunk_ids: Chunk IDs to use as context, or None to answer
             from the model's own knowledge (llm_only mode).
+        answer_style: "cited" for full answers with chunk citations, or "short"
+            for the bare answer (used to score against HotpotQA).
 
     Returns:
         (system_instruction, user_prompt)
     """
     if retrieved_chunk_ids is None:
         return ("You are a precise question answering assistant.",
-                f"Question:\n{query}\n\nInstructions:\nIf you don't know the answer, say so.")
+                f"Question:\n{query}\n\n" + (
+                    SHORT_ANSWER + "If you don't know, reply: unknown." if answer_style == "short"
+                    else "Instructions:\nIf you don't know the answer, say so."))
 
     context_str = ""
     for chunk_id in retrieved_chunk_ids:
@@ -44,7 +53,9 @@ def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]]) -> Tuple[
         raise GenerationError("No context retrieved to answer the question.")
 
     return ("You are a precise question answering assistant. Use only the provided context.",
-            f"Context:\n{context_str}Question:\n{query}\n\nInstructions:\nCite chunk IDs. If insufficient information, say so.")
+            f"Context:\n{context_str}Question:\n{query}\n\n" + (
+                SHORT_ANSWER + "If the context is not enough, reply: unknown." if answer_style == "short"
+                else "Instructions:\nCite chunk IDs. If insufficient information, say so."))
 
 def _generate_gemini(api_key: str, system: str, user: str) -> str:
     genai.configure(api_key=api_key.strip())
@@ -120,7 +131,7 @@ class LocalGenerator:
 local_generator = LocalGenerator()
 
 def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List[int]],
-                    backend: str = GENERATOR_BACKEND) -> str:
+                    backend: str = GENERATOR_BACKEND, answer_style: str = "cited") -> str:
     """
     Generates an answer, based solely on the provided chunk IDs if given.
     
@@ -129,6 +140,7 @@ def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List
         query: The user's question.
         retrieved_chunk_ids: See build_prompt.
         backend: "gemini" or "local".
+        answer_style: See build_prompt.
         
     Returns:
         The generated answer string.
@@ -140,7 +152,7 @@ def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List
         logger.error("API Key not provided.")
         raise GenerationError("Error: Gemini API Key is missing. Please provide it in the UI.")
 
-    system, user = build_prompt(query, retrieved_chunk_ids)
+    system, user = build_prompt(query, retrieved_chunk_ids, answer_style)
 
     try:
         if backend == "local":

@@ -47,9 +47,38 @@ Choose **Local** under "Generator Backend" (or pass `backend="local"`) to answer
 
 It is a model's judgment, not proof. A claim that needs two chunks together can show as Neutral, and so can statements such as "the context does not say".
 
+## Evaluating on HotpotQA
+
+[HotpotQA](https://hotpotqa.github.io/) (CC BY-SA 4.0) has multi-step questions with labelled evidence. `eval.py` samples 200 validation questions from the distractor setting, puts all their paragraphs into one index and runs every mode.
+
+```bash
+python -m rag_hybrid.eval --output results/retrieval --retrieval-only
+python -m rag_hybrid.eval --output results/local --backend local
+python -m rag_hybrid.eval --output results/grounding --backend local --verify
+```
+
+| Metric | Meaning |
+|---|---|
+| `recall@5` | Share of the needed paragraphs among the chunks sent to the generator |
+| `full_support@5` | Share of questions with every needed paragraph retrieved |
+| `answer_em`, `answer_f1` | Exact match and word F1, scored as the official script does. A short-answer prompt is used |
+| `grounded` | With `--verify`: share of answer sentences marked Entailed. Cited answers are used, so EM and F1 are not reported |
+
+- Rerun the same command to resume. On Colab, point `--output` at Google Drive.
+- Failed generations are counted under `errors` and left out of the answer scores. Do not compare modes that have many errors.
+- For Gemini, set `GOOGLE_API_KEY` and use `--delay` to stay within your rate limit. The default run makes 1,200 calls.
+- The pooled index makes this harder than the official setting, so do not compare the scores with published ones.
+- A model may already know some of these Wikipedia facts, so read `llm_only` with that in mind.
+
 ## Fine-Tuning the Bi-Encoder
 
-Write 100-300 triplets, one JSON object per line, using chunks as the app produces them:
+Build about 300 triplets from the HotpotQA training split (the evaluation uses the validation split):
+
+```bash
+python -m rag_hybrid.make_triplets --output triplets.jsonl
+```
+
+Or write your own, one JSON object per line, using chunks as the app produces them:
 
 ```json
 {"query": "What does RRF combine?", "positive": "<chunk that answers it>", "negative": "<similar chunk that does not>"}
@@ -60,7 +89,7 @@ pip install -r requirements-finetune.txt
 python -m rag_hybrid.finetune --data triplets.jsonl --output models/minilm-finetuned
 ```
 
-The script holds out 20% of the positive chunks, prints zero-shot and fine-tuned recall@1, recall@5, MRR@10 and triplet accuracy, and saves them to `comparison.json`. With so few examples, treat small differences as noise.
+The script holds out 20% of the triplets, keeping each query and positive chunk on one side. It prints zero-shot and fine-tuned recall@1, recall@5, MRR@10 and triplet accuracy, and saves them to `comparison.json`. With so few examples, treat small differences as noise.
 
 To use the fine-tuned model in the app or in eval scripts, start them with `EMBEDDING_MODEL_NAME=models/minilm-finetuned`.
 
@@ -85,6 +114,9 @@ rag_hybrid/
 ├── generation.py   # Gemini and local Transformer answer generation
 ├── verifier.py     # NLI groundedness check
 ├── finetune.py     # Bi-encoder fine-tuning and comparison
+├── hotpot.py       # HotpotQA loading and scoring
+├── eval.py         # Evaluation of the pipeline modes on HotpotQA
+├── make_triplets.py # Training triplets from HotpotQA
 ├── storage.py      # In-memory document storage and chunk retrieval
 ├── config.py       # Centralized hyperparameters (Chunk dimensions, top_k values)
 └── utils.py        # Centralized logging and helper functions

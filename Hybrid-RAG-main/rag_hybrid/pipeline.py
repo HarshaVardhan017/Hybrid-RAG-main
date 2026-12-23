@@ -9,7 +9,7 @@ from rag_hybrid.indexing import indexer
 from rag_hybrid.retrieval import retrieve_lexical, retrieve_semantic
 from rag_hybrid.fusion import reciprocal_rank_fusion, weighted_fusion, sort_fused_results
 from rag_hybrid.rerank import reranker
-from rag_hybrid.generation import generate_answer, GenerationError, BACKENDS
+from rag_hybrid.generation import generate_answer, GenerationError, BACKENDS, ANSWER_STYLES
 from rag_hybrid.verifier import verifier
 from rag_hybrid.config import TOP_K_FUSED, TOP_K_RERANK, GENERATOR_BACKEND
 from rag_hybrid.utils import get_logger
@@ -41,7 +41,8 @@ class PipelineResult:
 
 def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[str] = None,
                  alpha: float = 0.5, fusion: str = "rrf", generate: bool = True,
-                 backend: str = GENERATOR_BACKEND, verify: bool = False) -> PipelineResult:
+                 backend: str = GENERATOR_BACKEND, verify: bool = False,
+                 answer_style: str = "cited") -> PipelineResult:
     """
     Runs one query through the selected mode.
 
@@ -56,6 +57,7 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
         backend: "gemini" or "local".
         verify: Check each answer sentence against the retrieved chunks with NLI.
             Skipped for llm_only, which has no chunks.
+        answer_style: "cited" (default) or "short" for the bare answer.
 
     Returns:
         PipelineResult. Every retrieval mode returns at most TOP_K_RERANK chunk_ids.
@@ -66,6 +68,9 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
         raise ValueError(f"Unknown fusion '{fusion}'. Expected 'rrf' or 'weighted'")
     if backend not in BACKENDS:
         raise ValueError(f"Unknown backend '{backend}'. Expected one of: {', '.join(BACKENDS)}")
+
+    if answer_style not in ANSWER_STYLES:
+        raise ValueError(f"Unknown answer_style '{answer_style}'. Expected one of: {', '.join(ANSWER_STYLES)}")
 
     logger.info(f"Processing query: {query} (mode={mode}, fusion={fusion}, alpha={alpha}, backend={backend})")
     result = PipelineResult(mode=mode)
@@ -80,7 +85,7 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
     if generate:
         api_key = api_key or os.environ.get("GOOGLE_API_KEY", "")
         try:
-            result.answer = generate_answer(api_key, query, context_ids, backend)
+            result.answer = generate_answer(api_key, query, context_ids, backend, answer_style)
         except GenerationError as e:
             result.answer = str(e)
             result.error = True
