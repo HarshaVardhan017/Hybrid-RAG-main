@@ -1,7 +1,9 @@
 gradio>=4.0.0
 faiss-cpu
 sentence-transformers
-transformers
+transformers>=4.56
+sentencepiece
+protobuf
 rank-bm25
 pdfplumber
 beautifulsoup4

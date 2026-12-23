@@ -3,14 +3,15 @@ The query pipeline shared by the Gradio app and evaluation scripts.
 """
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from rag_hybrid.indexing import indexer
 from rag_hybrid.retrieval import retrieve_lexical, retrieve_semantic
 from rag_hybrid.fusion import reciprocal_rank_fusion, weighted_fusion, sort_fused_results
 from rag_hybrid.rerank import reranker
-from rag_hybrid.generation import generate_answer
-from rag_hybrid.config import TOP_K_FUSED, TOP_K_RERANK
+from rag_hybrid.generation import generate_answer, GenerationError, BACKENDS
+from rag_hybrid.verifier import verifier
+from rag_hybrid.config import TOP_K_FUSED, TOP_K_RERANK, GENERATOR_BACKEND
 from rag_hybrid.utils import get_logger
 
 logger = get_logger(__name__)
@@ -34,9 +35,13 @@ class PipelineResult:
     rrf_scores: Optional[Dict[int, float]] = None
     weighted_scores: Optional[Dict[int, float]] = None
     rerank_scores: Optional[Dict[int, float]] = None
+    error: bool = False  # True if answer holds an error message
+    groundedness: Optional[List[Dict[str, Any]]] = None  # One entry per answer sentence
+    verification_error: Optional[str] = None
 
 def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[str] = None,
-                 alpha: float = 0.5, fusion: str = "rrf", generate: bool = True) -> PipelineResult:
+                 alpha: float = 0.5, fusion: str = "rrf", generate: bool = True,
+                 backend: str = GENERATOR_BACKEND, verify: bool = False) -> PipelineResult:
     """
     Runs one query through the selected mode.
 
@@ -44,9 +49,13 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
         query: The user's question.
         mode: One of MODES.
         api_key: Gemini API key. Defaults to the GOOGLE_API_KEY environment variable.
+            Not needed for the local backend.
         alpha: Lexical weight for weighted fusion.
         fusion: "rrf" or "weighted". Selects what feeds the reranker in hybrid_rerank.
-        generate: Set to False to run retrieval only, without calling Gemini.
+        generate: Set to False to run retrieval only, without generating an answer.
+        backend: "gemini" or "local".
+        verify: Check each answer sentence against the retrieved chunks with NLI.
+            Skipped for llm_only, which has no chunks.
 
     Returns:
         PipelineResult. Every retrieval mode returns at most TOP_K_RERANK chunk_ids.
@@ -55,8 +64,10 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
         raise ValueError(f"Unknown mode '{mode}'. Expected one of: {', '.join(MODES)}")
     if fusion not in ("rrf", "weighted"):
         raise ValueError(f"Unknown fusion '{fusion}'. Expected 'rrf' or 'weighted'")
+    if backend not in BACKENDS:
+        raise ValueError(f"Unknown backend '{backend}'. Expected one of: {', '.join(BACKENDS)}")
 
-    logger.info(f"Processing query: {query} (mode={mode}, fusion={fusion}, alpha={alpha})")
+    logger.info(f"Processing query: {query} (mode={mode}, fusion={fusion}, alpha={alpha}, backend={backend})")
     result = PipelineResult(mode=mode)
 
     context_ids = None  # None tells the generator to answer without context
@@ -68,7 +79,18 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
 
     if generate:
         api_key = api_key or os.environ.get("GOOGLE_API_KEY", "")
-        result.answer = generate_answer(api_key, query, context_ids)
+        try:
+            result.answer = generate_answer(api_key, query, context_ids, backend)
+        except GenerationError as e:
+            result.answer = str(e)
+            result.error = True
+
+        if verify and context_ids and not result.error:
+            try:
+                result.groundedness = verifier.verify(result.answer, context_ids)
+            except Exception as e:  # Keep the answer even if the check fails
+                logger.error(f"Groundedness check failed: {e}")
+                result.verification_error = str(e)
 
     return result
 

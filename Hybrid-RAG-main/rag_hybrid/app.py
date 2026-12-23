@@ -7,6 +7,7 @@ from rag_hybrid.indexing import indexer
 from rag_hybrid.pipeline import run_pipeline, IndexNotBuiltError, MODES
 from rag_hybrid.storage import storage
 from rag_hybrid.utils import get_logger
+from rag_hybrid.config import GENERATOR_BACKEND, LOCAL_MODEL_NAME
 
 logger = get_logger(__name__)
 
@@ -52,18 +53,42 @@ def _score(scores, chunk_id):
     """Table cell for a retrieval score. None if that step did not run."""
     return None if scores is None else round(scores.get(chunk_id, 0.0), 4)
 
-def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: float):
-    if not api_key.strip():
-        return "Error: Please provide a Gemini API Key.", None, ""
+GROUNDING_COLUMNS = ["Sentence", "Verdict", "Confidence", "Chunk ID"]
+
+def _grounding_report(result, verify: bool):
+    """Returns the summary line and table for the groundedness check."""
+    rows = [
+        {"Sentence": r["sentence"], "Verdict": r["verdict"], "Confidence": round(r["score"], 3), "Chunk ID": r["chunk_id"]}
+        for r in result.groundedness or []
+    ]
+    if not verify:
+        summary = "Groundedness check is off."
+    elif result.error:
+        summary = "Not checked: no answer was generated."
+    elif result.mode == "llm_only":
+        summary = "Not checked: llm_only has no retrieved chunks."
+    elif result.verification_error:
+        summary = f"Check failed: {result.verification_error}"
+    else:
+        verdicts = [row["Verdict"] for row in rows]
+        summary = (f"{len(rows)} sentences: {verdicts.count('Entailed')} entailed, "
+                   f"{verdicts.count('Neutral')} neutral, {verdicts.count('Contradicted')} contradicted.")
+    return summary, pd.DataFrame(rows, columns=GROUNDING_COLUMNS)
+
+def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: float,
+                 backend: str = GENERATOR_BACKEND, verify: bool = True):
+    if backend == "gemini" and not api_key.strip():
+        return "Error: Please provide a Gemini API Key.", None, "", "", None
         
     if not query.strip():
-        return "Please enter a query.", None, ""
+        return "Please enter a query.", None, "", "", None
         
     fusion = "weighted" if fusion_mode == "Weighted Fusion Mode" else "rrf"
     try:
-        result = run_pipeline(query, mode, api_key=api_key, alpha=alpha, fusion=fusion)
+        result = run_pipeline(query, mode, api_key=api_key, alpha=alpha, fusion=fusion,
+                              backend=backend, verify=verify)
     except IndexNotBuiltError as e:
-        return f"Error: {e}", None, ""
+        return f"Error: {e}", None, "", "", None
     
     # Visualizer formatting
     # Collect all candidate chunks to show in the table
@@ -100,7 +125,8 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
         page = chunk['metadata'].get('page_number', 'N/A')
         chunks_display += f"--- Chunk {cid} (Doc: {doc}, Page: {page}) ---\n{chunk['text']}\n\n"
     
-    return result.answer, df, chunks_display
+    summary, grounding_df = _grounding_report(result, verify)
+    return result.answer, df, chunks_display, summary, grounding_df
 
 # --- UI Setup ---
 
@@ -139,7 +165,7 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
                     label="Gemini API Key", 
                     type="password", 
                     placeholder="Enter API key",
-                    info="Get your Gemini API key from https://aistudio.google.com/app/apikey"
+                    info="Needed for the Gemini backend only. Get a key from https://aistudio.google.com/app/apikey"
                 )
                 
             query_input = gr.Textbox(label="Query", placeholder="What would you like to know?", lines=2)
@@ -149,6 +175,14 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
                 value="hybrid_rerank",
                 label="Pipeline Mode"
             )
+            
+            with gr.Row():
+                backend_input = gr.Radio(
+                    choices=[("Gemini", "gemini"), (f"Local ({LOCAL_MODEL_NAME})", "local")],
+                    value=GENERATOR_BACKEND,
+                    label="Generator Backend"
+                )
+                verify_input = gr.Checkbox(value=True, label="Check groundedness (NLI)")
             
             with gr.Row():
                 fusion_mode = gr.Radio(
@@ -167,6 +201,15 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
             gr.Markdown("### Answer")
             answer_output = gr.Textbox(label="Generated Answer", lines=6)
             
+            gr.Markdown("### Groundedness Check")
+            grounding_summary = gr.Textbox(label="Summary", interactive=False)
+            grounding_output = gr.Dataframe(
+                headers=GROUNDING_COLUMNS,
+                datatype=["str", "str", "number", "number"],
+                label="Sentence by Sentence",
+                wrap=True
+            )
+            
             gr.Markdown("### Retrieved Chunks (Top 5)")
             chunks_output = gr.Textbox(label="Source Context", lines=10)
             
@@ -179,8 +222,8 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
             
             ask_btn.click(
                 handle_query,
-                inputs=[api_key_input, query_input, mode_input, fusion_mode, alpha_slider],
-                outputs=[answer_output, visualizer_output, chunks_output]
+                inputs=[api_key_input, query_input, mode_input, fusion_mode, alpha_slider, backend_input, verify_input],
+                outputs=[answer_output, visualizer_output, chunks_output, grounding_summary, grounding_output]
             )
 
 if __name__ == "__main__":

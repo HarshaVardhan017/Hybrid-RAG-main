@@ -28,6 +28,42 @@ The web UI and evaluation scripts share one query path, `run_pipeline()` in `rag
 | `hybrid_weighted` | Both searches, combined by weighted score, no reranking |
 | `hybrid_rerank` (default) | Both searches, fusion (RRF or weighted), then cross-encoder reranking |
 
+## Local Generator Backend
+
+Choose **Local** under "Generator Backend" (or pass `backend="local"`) to answer with `Qwen/Qwen2.5-1.5B-Instruct` instead of Gemini. No API key is needed, and it gets the same prompt and chunks as Gemini.
+
+- The first run downloads the model. After that, set `HF_HUB_OFFLINE=1` to run without a network.
+- Decoding is greedy, so runs on the same machine are repeatable. To pin the weights, set `LOCAL_MODEL_REVISION` in `config.py` to a commit hash.
+- It uses the GPU if there is one, and falls back to CPU if the model does not fit. If a 4 GB GPU runs out of memory while answering or gives garbled text, set `LOCAL_DEVICE = "cpu"`.
+- Compare backends on the same hardware, and report which device you used.
+
+## Groundedness Check
+
+`cross-encoder/nli-deberta-v3-small` compares each sentence of the answer with the retrieved chunks:
+
+- **Entailed**: at least one chunk supports the sentence.
+- **Neutral**: the chunks neither support nor contradict it.
+- **Contradicted**: the most closely related chunk says otherwise.
+
+It is a model's judgment, not proof. A claim that needs two chunks together can show as Neutral, and so can statements such as "the context does not say".
+
+## Fine-Tuning the Bi-Encoder
+
+Write 100-300 triplets, one JSON object per line, using chunks as the app produces them:
+
+```json
+{"query": "What does RRF combine?", "positive": "<chunk that answers it>", "negative": "<similar chunk that does not>"}
+```
+
+```bash
+pip install -r requirements-finetune.txt
+python -m rag_hybrid.finetune --data triplets.jsonl --output models/minilm-finetuned
+```
+
+The script holds out 20% of the positive chunks, prints zero-shot and fine-tuned recall@1, recall@5, MRR@10 and triplet accuracy, and saves them to `comparison.json`. With so few examples, treat small differences as noise.
+
+To use the fine-tuned model in the app or in eval scripts, start them with `EMBEDDING_MODEL_NAME=models/minilm-finetuned`.
+
 ## Hybrid RAG Architecture
 
 ![Hybrid RAG Architecture](Hybrid_RAG%20architecture.png)
@@ -46,7 +82,9 @@ rag_hybrid/
 ├── retrieval.py    # Independent lexical and semantic search executors
 ├── fusion.py       # RRF and Weighted fusion combination equations
 ├── rerank.py       # ms-marco cross-encoder deep contextual rescoring
-├── generation.py   # Connection to Google Generative AI (Gemini)
+├── generation.py   # Gemini and local Transformer answer generation
+├── verifier.py     # NLI groundedness check
+├── finetune.py     # Bi-encoder fine-tuning and comparison
 ├── storage.py      # In-memory document storage and chunk retrieval
 ├── config.py       # Centralized hyperparameters (Chunk dimensions, top_k values)
 └── utils.py        # Centralized logging and helper functions
@@ -108,8 +146,10 @@ for mode in MODES:
 ```
 
 - `alpha=` sets the lexical weight, and `fusion="rrf"` or `"weighted"` sets what `hybrid_rerank` reranks.
-- `generate=False` runs retrieval only, without calling Gemini.
-- If a Gemini call fails, `result.answer` contains the error message, so filter those out before scoring.
+- `generate=False` runs retrieval only, without generating an answer.
+- `backend="local"` uses the local model.
+- `verify=True` fills `result.groundedness` with one verdict per sentence.
+- If generation fails, `result.error` is `True` and `result.answer` holds the message, so skip those when scoring.
 
 ## Configuration Tuning
 All system hyperparameters can be adjusted within `rag_hybrid/config.py`.

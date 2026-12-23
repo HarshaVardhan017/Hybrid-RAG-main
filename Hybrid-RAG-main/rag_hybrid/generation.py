@@ -1,60 +1,157 @@
-import os
+"""
+Answer generation with Gemini or a local open-weight model. Both get the same prompt.
+"""
 import google.generativeai as genai
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from rag_hybrid.config import GEMINI_MODEL_NAME, GENERATION_TEMPERATURE, MAX_OUTPUT_TOKENS
+from rag_hybrid.config import (
+    GEMINI_MODEL_NAME, GENERATION_TEMPERATURE, MAX_OUTPUT_TOKENS, GENERATOR_BACKEND,
+    LOCAL_MODEL_NAME, LOCAL_MODEL_REVISION, LOCAL_DEVICE, LOCAL_MAX_NEW_TOKENS,
+)
 from rag_hybrid.utils import get_logger
 from rag_hybrid.storage import storage
 
 logger = get_logger(__name__)
 
-def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List[int]]) -> str:
+BACKENDS = ("gemini", "local")
+
+class GenerationError(RuntimeError):
+    """No answer could be generated. The message is safe to show to the user."""
+
+def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]]) -> Tuple[str, str]:
     """
-    Generates an answer using Gemini, based solely on the provided chunk IDs if given.
-    
+    Builds the prompt shared by every backend.
+
     Args:
-        api_key: The Gemini API key.
         query: The user's question.
         retrieved_chunk_ids: Chunk IDs to use as context, or None to answer
             from the model's own knowledge (llm_only mode).
-        
+
     Returns:
-        The generated answer string.
+        (system_instruction, user_prompt)
     """
-    if not api_key or not api_key.strip():
-        logger.error("API Key not provided.")
-        return "Error: Gemini API Key is missing. Please provide it in the UI."
-        
-    genai.configure(api_key=api_key.strip())
-    
     if retrieved_chunk_ids is None:
-        sys_instruction = "You are a precise question answering assistant."
-        prompt = f"System:\n{sys_instruction}\n\nQuestion:\n{query}\n\nInstructions:\nIf you don't know the answer, say so."
-    else:
-        context_str = ""
-        for chunk_id in retrieved_chunk_ids:
-            chunk = storage.get_chunk(chunk_id)
-            if chunk:
-                context_str += f"[Chunk ID {chunk_id}]\n{chunk['text']}\n\n"
-            
-        if not context_str.strip():
-            return "No context retrieved to answer the question."
-        
-        sys_instruction = "You are a precise question answering assistant. Use only the provided context."
-        prompt = f"System:\n{sys_instruction}\n\nContext:\n{context_str}Question:\n{query}\n\nInstructions:\nCite chunk IDs. If insufficient information, say so."
-    
+        return ("You are a precise question answering assistant.",
+                f"Question:\n{query}\n\nInstructions:\nIf you don't know the answer, say so.")
+
+    context_str = ""
+    for chunk_id in retrieved_chunk_ids:
+        chunk = storage.get_chunk(chunk_id)
+        if chunk:
+            context_str += f"[Chunk ID {chunk_id}]\n{chunk['text']}\n\n"
+
+    if not context_str.strip():
+        raise GenerationError("No context retrieved to answer the question.")
+
+    return ("You are a precise question answering assistant. Use only the provided context.",
+            f"Context:\n{context_str}Question:\n{query}\n\nInstructions:\nCite chunk IDs. If insufficient information, say so.")
+
+def _generate_gemini(api_key: str, system: str, user: str) -> str:
+    genai.configure(api_key=api_key.strip())
     generation_config = genai.types.GenerationConfig(
         temperature=GENERATION_TEMPERATURE,
         max_output_tokens=MAX_OUTPUT_TOKENS,
     )
-    
-    try:
-        model = genai.GenerativeModel(GEMINI_MODEL_NAME)
-        response = model.generate_content(
-            prompt,
-            generation_config=generation_config
+    model = genai.GenerativeModel(GEMINI_MODEL_NAME)
+    response = model.generate_content(
+        f"System:\n{system}\n\n{user}",
+        generation_config=generation_config
+    )
+    return response.text
+
+class LocalGenerator:
+    """
+    Open-weight chat model run with Hugging Face Transformers.
+    Loaded on first use, with greedy decoding so that runs are repeatable.
+    """
+    def __init__(self):
+        self.model = None
+        self.tokenizer = None
+
+    def _load(self):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        device = LOCAL_DEVICE
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        logger.info(f"Loading local model {LOCAL_MODEL_NAME} on {device}")
+        tokenizer = AutoTokenizer.from_pretrained(LOCAL_MODEL_NAME, revision=LOCAL_MODEL_REVISION)
+        model = AutoModelForCausalLM.from_pretrained(
+            LOCAL_MODEL_NAME,
+            revision=LOCAL_MODEL_REVISION,
+            dtype=torch.float16 if device == "cuda" else torch.float32,
         )
-        return response.text
+        try:
+            model.to(device)
+        except torch.cuda.OutOfMemoryError:
+            logger.warning("Not enough GPU memory for the local model. Falling back to CPU.")
+            model = model.to("cpu").float()
+            torch.cuda.empty_cache()
+
+        model.eval()
+        self.tokenizer, self.model = tokenizer, model
+
+    def generate(self, system: str, user: str) -> str:
+        import torch
+
+        if self.model is None:
+            self._load()
+
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        inputs = self.tokenizer.apply_chat_template(
+            messages, add_generation_prompt=True, tokenize=True,
+            return_dict=True, return_tensors="pt",
+        ).to(self.model.device)
+
+        with torch.no_grad():
+            output = self.model.generate(
+                **inputs,
+                max_new_tokens=LOCAL_MAX_NEW_TOKENS,
+                do_sample=False,
+                pad_token_id=self.tokenizer.eos_token_id,
+            )
+
+        new_tokens = output[0][inputs["input_ids"].shape[1]:]
+        return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+
+# Global local generator instance (the model itself loads on first use)
+local_generator = LocalGenerator()
+
+def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List[int]],
+                    backend: str = GENERATOR_BACKEND) -> str:
+    """
+    Generates an answer, based solely on the provided chunk IDs if given.
+    
+    Args:
+        api_key: The Gemini API key. Ignored by the local backend.
+        query: The user's question.
+        retrieved_chunk_ids: See build_prompt.
+        backend: "gemini" or "local".
+        
+    Returns:
+        The generated answer string.
+
+    Raises:
+        GenerationError: If no answer could be generated.
+    """
+    if backend == "gemini" and not (api_key and api_key.strip()):
+        logger.error("API Key not provided.")
+        raise GenerationError("Error: Gemini API Key is missing. Please provide it in the UI.")
+
+    system, user = build_prompt(query, retrieved_chunk_ids)
+
+    try:
+        if backend == "local":
+            answer = local_generator.generate(system, user)
+        else:
+            answer = _generate_gemini(api_key, system, user)
     except Exception as e:
-        logger.error(f"Error calling Gemini API: {e}")
-        return f"Error during generation: {str(e)}"
+        logger.error(f"Error during {backend} generation: {e}")
+        hint = ' Set LOCAL_DEVICE = "cpu" in config.py.' if backend == "local" and "out of memory" in str(e).lower() else ""
+        raise GenerationError(f"Error during generation: {e}{hint}") from e
+
+    if not answer:
+        raise GenerationError("Error during generation: the model returned no text.")
+    return answer
