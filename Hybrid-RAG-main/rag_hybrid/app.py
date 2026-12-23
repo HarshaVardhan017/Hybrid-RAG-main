@@ -103,7 +103,7 @@ def handle_query(api_key: str, query: str, fusion_mode: str, alpha: float):
             "Vector Score": round(sem_results.get(cid, 0.0), 4),
             "RRF Score": round(rrf_scores.get(cid, 0.0), 4),
             "Weighted Score": round(weight_scores.get(cid, 0.0), 4),
-            "Cross-Encoder Score": round(rerank_score_map.get(cid, "N/A"), 4) if cid in rerank_score_map else "N/A",
+            "Cross-Encoder Score": round(rerank_score_map[cid], 4) if cid in rerank_score_map else None,
             "Final Rank": final_rank_map.get(cid, "Dropped")
         }
         table_data.append(row)
