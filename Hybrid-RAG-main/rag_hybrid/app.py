@@ -106,7 +106,7 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
 
 with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
     gr.Markdown("# Hybrid RAG Lab")
-    gr.Markdown("A production-quality RAG system using BM25, FAISS, Reciprocal Rank Fusion, Cross-Encoder reranking, and Gemini-2.5-flash.")
+    gr.Markdown("A production-quality RAG system using BM25, FAISS, Reciprocal Rank Fusion, Cross-Encoder reranking, and Gemini 3.8 Flash.")
     
     with gr.Tabs():
         # TAB 1: Indexing

@@ -1,19 +1,32 @@
 # Hybrid RAG Lab
 
-A production-quality Hybrid Retrieval-Augmented Generation (RAG) system using a modular architecture. This system allows you to build a powerful knowledge base from PDFs, raw text, and web URLs, and query it using a combination of lexical (BM25) and semantic (FAISS vector) search, followed by cross-encoder reranking and Google Gemini-2.5-flash generation.
+A production-quality Hybrid Retrieval-Augmented Generation (RAG) system using a modular architecture. This system allows you to build a powerful knowledge base from PDFs, raw text, and web URLs, and query it using a combination of lexical (BM25) and semantic (FAISS vector) search, followed by cross-encoder reranking and Google Gemini 3.8 Flash generation.
 
 ## Features
 
-- **Multi-Modal Ingestion**: Upload PDFs, paste raw text, or input blog URLs. The system automatically extracts, cleans, and chunks the content with intelligent overlap.
+- **Multi-Modal Ingestion**: Upload PDFs, paste raw text, or input blog URLs. The system automatically extracts, cleans, and chunks the content. Chunks are measured in the embedding model's tokens (200, with up to 40 of overlap) so that they are not silently truncated, and chunks without any letters, digits or underscores are skipped.
 - **Hybrid Retrieval Strategy**: 
-  - **Lexical Search (BM25)**: Exact keyword matching.
+  - **Lexical Search (BM25)**: Keyword matching that ignores case and punctuation.
   - **Semantic Vector Search (FAISS)**: Deep contextual embedding matching using `sentence-transformers/all-MiniLM-L6-v2`.
 - **Intelligent Fusion**:
   - **Reciprocal Rank Fusion (RRF)**: A state-of-the-art technique for mathematically combining rankings without score tuning.
   - **Weighted Fusion Mode**: Adjust the "Alpha" slider to dynamically shift the weight between lexical and semantic focus.
-- **Cross-Encoder Reranking**: Re-scores the top fused results using `cross-encoder/ms-marco-MiniLM-L-6-v2` to ensure maximal contextual relevance.
+- **Cross-Encoder Reranking**: Re-scores up to 20 fused candidates using `cross-encoder/ms-marco-MiniLM-L-6-v2` and keeps the best 5.
 - **Visualizer Table**: Gain perfect insight into *why* chunks were generation candidates, seeing exact score breakdowns for BM25, FAISS, RRF, and the Reranker entirely natively in the UI.
-- **Secure Gemini Generation**: Connects to `gemini-3-flash-preview` for answer generation with strict prompting parameters to minimize hallucination. The API key is entered at runtime and never saved to disk.
+- **Secure Gemini Generation**: Connects to `gemini-3.8-flash` for answer generation with strict prompting parameters to minimize hallucination. The API key is entered at runtime and never saved to disk.
+
+## Pipeline Modes
+
+The web UI and evaluation scripts share one query path, `run_pipeline()` in `rag_hybrid/pipeline.py`. Every retrieval mode sends at most 5 chunks to Gemini.
+
+| Mode | What it does |
+|---|---|
+| `llm_only` | No retrieval. Gemini answers from its own knowledge. |
+| `bm25` | Lexical search only |
+| `dense` | Vector search only |
+| `hybrid_rrf` | Both searches, combined with RRF, no reranking |
+| `hybrid_weighted` | Both searches, combined by weighted score, no reranking |
+| `hybrid_rerank` (default) | Both searches, fusion (RRF or weighted), then cross-encoder reranking |
 
 ## Hybrid RAG Architecture
 
@@ -27,6 +40,7 @@ The project maintains a strict, modular separation of concerns designed for futu
 rag_hybrid/
 │
 ├── app.py          # Gradio Web UI and main application entry point
+├── pipeline.py     # run_pipeline(): the query path and its ablation modes
 ├── ingestion.py    # Document parsing (pdfplumber, bs4) and chunking logic
 ├── indexing.py     # Index building for BM25 and FAISS FlatIP (cosine similarity)
 ├── retrieval.py    # Independent lexical and semantic search executors
@@ -71,15 +85,39 @@ Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and U
 ### 2. Querying and Visualizing
 Navigate to the **Query** tab. 
 1. **Input API Key**: Enter your Gemini API Key securely.
-2. **Select Fusion Mode**: Choose between RRF or Weighted Fusion (and tune the alpha slider).
-3. **Ask**: Submit your question. 
-4. **Insights**: The system will display the generated answer, the exact document chunks it grounded the answer on, and a **Retrieval Visualizer** data table showing the scoring lifecycle of the extracted text.
+2. **Select Pipeline Mode**: Choose one of the modes above.
+3. **Tune Fusion** (optional): The Fusion Mode setting applies to `hybrid_rerank`. The alpha slider applies to `hybrid_weighted`, and to `hybrid_rerank` with Weighted Fusion Mode.
+4. **Ask**: Submit your question.
+5. **Insights**: The system displays the generated answer, the chunks sent to Gemini, and a **Retrieval Visualizer** table of the scores. A score cell is blank if that step did not run or the chunk was not reranked.
+
+## Evaluation Scripts
+
+Run scripts from the folder that contains `rag_hybrid/`. Set `GOOGLE_API_KEY`, or pass `api_key=` to `run_pipeline`.
+
+```python
+from rag_hybrid.ingestion import ingest_pdf
+from rag_hybrid.indexing import indexer
+from rag_hybrid.pipeline import run_pipeline, MODES
+
+ingest_pdf("paper.pdf", "paper")
+indexer.build_index()
+
+for mode in MODES:
+    result = run_pipeline("What is RRF?", mode=mode)
+    print(mode, result.chunk_ids, result.answer)
+```
+
+- `alpha=` sets the lexical weight, and `fusion="rrf"` or `"weighted"` sets what `hybrid_rerank` reranks.
+- `generate=False` runs retrieval only, without calling Gemini.
+- If a Gemini call fails, `result.answer` contains the error message, so filter those out before scoring.
 
 ## Configuration Tuning
 All system hyperparameters can be adjusted within `rag_hybrid/config.py`.
 
 - `CHUNK_SIZE` and `CHUNK_OVERLAP` in embedding-model tokens (Default: 200, 40). Keep `CHUNK_SIZE` at 254 or below for `all-MiniLM-L6-v2`.
-- `TOP_K_LEXICAL` and `TOP_K_SEMANTIC` (Default: 10, 10)
-- `TOP_K_FUSED` to send to reranker (Default: 10)
+- `TOP_K_LEXICAL` and `TOP_K_SEMANTIC` (Default: 20, 20)
+- `TOP_K_FUSED` to send to reranker (Default: 20)
 - `TOP_K_RERANK` to send to Gemini (Default: 5)
 - `RRF_K` constant (Default: 60)
+- `GEMINI_MODEL_NAME` (Default: `gemini-3.8-flash`, which ignores the temperature setting)
+- `MAX_OUTPUT_TOKENS` (Default: 4096, including the model's thinking tokens)
