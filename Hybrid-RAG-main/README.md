@@ -150,7 +150,7 @@ The Gradio web interface will boot up locally (usually on `http://127.0.0.1:7860
 ![Hybrid RAG Demo](hybrid_RAG_demo.mp4)
 
 ### 1. Indexing Documents
-Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and URLs as you like. Hitting "Index" will execute extraction, chunking, and dual-index (BM25 + FAISS) construction. 
+Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and URLs as you like. Hitting "Index" will execute extraction, chunking, and dual-index (BM25 + FAISS) construction. The status box lists files or pages that could not be read. Text that is already indexed is not added twice, and **Clear Knowledge Base** empties the index for everyone using the app.
 
 ### 2. Querying and Visualizing
 Navigate to the **Query** tab. 

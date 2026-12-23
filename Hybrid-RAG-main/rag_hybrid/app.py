@@ -1,8 +1,9 @@
+import os
 import gradio as gr
 import pandas as pd
 from typing import List, Tuple
 
-from rag_hybrid.ingestion import ingest_pdf, ingest_url, ingest_text
+from rag_hybrid.ingestion import ingest_pdf, ingest_url, ingest_text, IngestionError
 from rag_hybrid.indexing import indexer
 from rag_hybrid.pipeline import run_pipeline, IndexNotBuiltError, MODES
 from rag_hybrid.storage import storage
@@ -13,37 +14,65 @@ logger = get_logger(__name__)
 
 # --- Indexing Callbacks ---
 
+NO_TEXT = "no text could be extracted"
+
+def _index_status(what: str, chunks_before: int) -> str:
+    """Rebuilds the index and says how many chunks the last ingestion added."""
+    indexer.build_index()
+    added = len(storage.chunks) - chunks_before
+    if not added:
+        return "Already indexed: nothing new was added."
+    return f"{what} {added} chunks. Index built."
+
 def handle_index_pdf(pdf_files):
     if not pdf_files:
         return "No PDFs provided."
-    count = 0
+    chunks_before = len(storage.chunks)
+    read = 0
+    problems = []
     for pdf in pdf_files:
-        # pdf is a temp path in Gradio, but we can extract name
-        name = getattr(pdf, "name", "uploaded_pdf")
-        ids = ingest_pdf(pdf.name, name)
-        count += len(ids)
-    if count == 0:
-        return "Nothing was indexed: no text could be extracted."
-    indexer.build_index()
-    return f"Indexed {len(pdf_files)} PDFs, resulting in {count} chunks. Index built."
+        # Gradio passes the path of a temporary copy
+        path = getattr(pdf, "name", pdf)
+        name = os.path.basename(path)
+        failed_pages = []
+        try:
+            ids = ingest_pdf(path, name, failed_pages)
+        except IngestionError as e:
+            problems.append(f"{name}: {e}")
+            continue
+        if failed_pages:
+            problems.append(f"{name}: skipped unreadable page(s) {', '.join(map(str, failed_pages))}")
+        if ids:
+            read += 1
+        elif not failed_pages:
+            problems.append(f"{name}: {NO_TEXT}")
+    status = _index_status(f"Indexed {read} of {len(pdf_files)} PDFs, resulting in", chunks_before) if read else "Nothing was indexed."
+    return "\n".join([status] + problems)
 
 def handle_index_text(text: str):
     if not text.strip():
         return "Empty text."
-    ids = ingest_text(text, "Raw Text")
-    if not ids:
-        return "Nothing was indexed: no text could be extracted."
-    indexer.build_index()
-    return f"Indexed text into {len(ids)} chunks. Index built."
+    chunks_before = len(storage.chunks)
+    if not ingest_text(text, "Raw Text"):
+        return f"Nothing was indexed: {NO_TEXT}."
+    return _index_status("Indexed text into", chunks_before)
 
 def handle_index_url(url: str):
     if not url.strip():
         return "Empty URL."
-    ids = ingest_url(url)
+    chunks_before = len(storage.chunks)
+    try:
+        ids = ingest_url(url)
+    except IngestionError as e:
+        return f"Nothing was indexed: {e}."
     if not ids:
-        return "Nothing was indexed: no text could be extracted."
-    indexer.build_index()
-    return f"Indexed URL into {len(ids)} chunks. Index built."
+        return f"Nothing was indexed: {NO_TEXT}."
+    return _index_status("Indexed URL into", chunks_before)
+
+def handle_clear():
+    storage.clear()
+    indexer.reset()
+    return "Knowledge base cleared."
 
 # --- Query Callback ---
 
@@ -153,10 +182,13 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
                     url_btn = gr.Button("Index URL")
                     
             status_output = gr.Textbox(label="Indexing Status", interactive=False)
+            clear_btn = gr.Button("Clear Knowledge Base", variant="stop")
             
-            pdf_btn.click(handle_index_pdf, inputs=[pdf_input], outputs=[status_output])
-            text_btn.click(handle_index_text, inputs=[text_input], outputs=[status_output])
-            url_btn.click(handle_index_url, inputs=[url_input], outputs=[status_output])
+            # One shared queue, so nothing is cleared or rebuilt while another action is using it
+            pdf_btn.click(handle_index_pdf, inputs=[pdf_input], outputs=[status_output], concurrency_id="index")
+            text_btn.click(handle_index_text, inputs=[text_input], outputs=[status_output], concurrency_id="index")
+            url_btn.click(handle_index_url, inputs=[url_input], outputs=[status_output], concurrency_id="index")
+            clear_btn.click(handle_clear, outputs=[status_output], concurrency_id="index")
             
         # TAB 2: Query
         with gr.Tab("Query"):
@@ -223,7 +255,8 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
             ask_btn.click(
                 handle_query,
                 inputs=[api_key_input, query_input, mode_input, fusion_mode, alpha_slider, backend_input, verify_input],
-                outputs=[answer_output, visualizer_output, chunks_output, grounding_summary, grounding_output]
+                outputs=[answer_output, visualizer_output, chunks_output, grounding_summary, grounding_output],
+                concurrency_id="index"
             )
 
 if __name__ == "__main__":

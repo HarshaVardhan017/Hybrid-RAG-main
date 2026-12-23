@@ -13,6 +13,9 @@ logger = get_logger(__name__)
 
 tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME)
 
+class IngestionError(Exception):
+    """Raised when a document cannot be read at all."""
+
 def _count_word_tokens(text: str) -> List[Tuple[str, int]]:
     """
     Returns (word, token_count) pairs. A single "word" longer than CHUNK_SIZE
@@ -92,7 +95,7 @@ def split_into_chunks(text: str, source: str, doc_name: str, page_number: Option
         page_number (int, optional): Page number reference if applicable.
         
     Returns:
-        List[int]: List of chunk_ids added to storage.
+        List[int]: The chunk_ids holding this text, including ones stored earlier.
     """
     # Drop chunks without a single word character: BM25 gets no tokens from them
     chunks = [chunk for chunk in chunk_text(text) if re.search(r"\w", chunk)]
@@ -113,27 +116,45 @@ def split_into_chunks(text: str, source: str, doc_name: str, page_number: Option
     logger.info(f"Chunked {doc_name} into {len(chunk_ids)} chunks.")
     return chunk_ids
 
-def ingest_pdf(file_path: str, doc_name: str) -> List[int]:
+def ingest_pdf(file_path: str, doc_name: str, failed_pages: Optional[List[int]] = None) -> List[int]:
     """
     Extracts text from a PDF, chunks it, and adds to storage.
+
+    A page that cannot be read is skipped, and its number is appended to
+    failed_pages if a list is given.
+
+    Raises:
+        IngestionError: If the file cannot be opened.
     """
     logger.info(f"Ingesting PDF: {doc_name}")
     chunk_ids = []
     try:
-        with pdfplumber.open(file_path) as pdf:
-            for i, page in enumerate(pdf.pages):
+        pdf = pdfplumber.open(file_path)
+        pages = pdf.pages
+    except Exception as e:
+        logger.error(f"Error opening PDF {file_path}: {e}")
+        raise IngestionError(f"could not open the PDF ({str(e) or type(e).__name__})") from e
+
+    with pdf:
+        for i, page in enumerate(pages):
+            try:
                 text = page.extract_text()
                 if text:
                     # Treat each page's text as a segment to chunk to maintain page metadata
                     page_chunk_ids = split_into_chunks(text, source="PDF", doc_name=doc_name, page_number=i+1)
                     chunk_ids.extend(page_chunk_ids)
-    except Exception as e:
-        logger.error(f"Error ingesting PDF {file_path}: {e}")
+            except Exception as e:
+                logger.error(f"Error reading page {i+1} of PDF {file_path}: {e}")
+                if failed_pages is not None:
+                    failed_pages.append(i+1)
     return chunk_ids
 
 def ingest_url(url: str) -> List[int]:
     """
     Extracts content from a blog URL, cleans it, chunks it, and adds to storage.
+
+    Raises:
+        IngestionError: If the page cannot be fetched or parsed.
     """
     logger.info(f"Ingesting URL: {url}")
     try:
@@ -151,7 +172,7 @@ def ingest_url(url: str) -> List[int]:
         return split_into_chunks(text, source="URL", doc_name=url)
     except Exception as e:
         logger.error(f"Error ingesting URL {url}: {e}")
-        return []
+        raise IngestionError(f"could not load the URL ({str(e) or type(e).__name__})") from e
 
 def ingest_text(text: str, doc_name: str = "Raw Text Input") -> List[int]:
     """

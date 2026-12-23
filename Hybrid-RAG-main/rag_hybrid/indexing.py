@@ -1,4 +1,5 @@
 import re
+import math
 import faiss
 from rank_bm25 import BM25Okapi
 import numpy as np
@@ -10,6 +11,16 @@ from rag_hybrid.utils import get_logger
 from rag_hybrid.storage import storage
 
 logger = get_logger(__name__)
+
+class PositiveIDFBM25(BM25Okapi):
+    """
+    BM25Okapi with an IDF that is always positive (the form Lucene uses).
+    The library's IDF is zero or negative when only one or two chunks are
+    indexed, so chunks containing the query words scored as non-matches.
+    """
+    def _calc_idf(self, nd):
+        for word, freq in nd.items():
+            self.idf[word] = math.log(1 + (self.corpus_size - freq + 0.5) / (freq + 0.5))
 
 class Indexer:
     """
@@ -69,7 +80,7 @@ class Indexer:
 
         # 1. Build BM25
         logger.info(f"Building BM25 with {len(tokenized_texts)} documents.")
-        self.bm25_index = BM25Okapi(tokenized_texts)
+        self.bm25_index = PositiveIDFBM25(tokenized_texts)
         
         # 2. Compute missing embeddings and cache them
         if embeddings_to_compute:
@@ -90,6 +101,16 @@ class Indexer:
         
         self.is_built = True
         logger.info(f"Indexing complete. Indexed {len(self.index_to_chunk_id)} chunks.")
+
+    def reset(self):
+        """
+        Drops both indices and the cached embeddings.
+        """
+        self.bm25_index = None
+        self.vector_index = None
+        self.index_to_chunk_id = []
+        self.embedding_cache.clear()
+        self.is_built = False
 
     def has_index(self) -> bool:
         return self.is_built
