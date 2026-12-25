@@ -106,15 +106,20 @@ def _grounding_report(result, verify: bool):
 
 def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: float,
                  backend: str = GENERATOR_BACKEND, verify: bool = True):
-    if backend == "gemini" and not api_key.strip():
-        return "Error: Please provide a Gemini API Key.", None, "", "", None
+    resolved_key = (
+        (api_key or "").strip()
+        or os.environ.get("GOOGLE_API_KEY", "").strip()
+        or os.environ.get("GEMINI_API_KEY", "").strip()
+    )
+    if backend == "gemini" and not resolved_key:
+        return "Error: Please provide a Gemini API Key (or set GOOGLE_API_KEY).", None, "", "", None
         
     if not query.strip():
         return "Please enter a query.", None, "", "", None
         
     fusion = "weighted" if fusion_mode == "Weighted Fusion Mode" else "rrf"
     try:
-        result = run_pipeline(query, mode, api_key=api_key, alpha=alpha, fusion=fusion,
+        result = run_pipeline(query, mode, api_key=resolved_key, alpha=alpha, fusion=fusion,
                               backend=backend, verify=verify)
     except IndexNotBuiltError as e:
         return f"Error: {e}", None, "", "", None
@@ -196,8 +201,8 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
                 api_key_input = gr.Textbox(
                     label="Gemini API Key", 
                     type="password", 
-                    placeholder="Enter API key",
-                    info="Needed for the Gemini backend only. Get a key from https://aistudio.google.com/app/apikey"
+                    placeholder="Leave blank to use GOOGLE_API_KEY from environment",
+                    info="Needed for the Gemini backend only (falls back to GOOGLE_API_KEY / GEMINI_API_KEY). Get a key from https://aistudio.google.com/app/apikey"
                 )
                 
             query_input = gr.Textbox(label="Query", placeholder="What would you like to know?", lines=2)

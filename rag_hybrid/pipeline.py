@@ -83,7 +83,11 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
         context_ids = result.chunk_ids
 
     if generate:
-        api_key = api_key or os.environ.get("GOOGLE_API_KEY", "")
+        api_key = (
+            (api_key or "").strip()
+            or os.environ.get("GOOGLE_API_KEY", "").strip()
+            or os.environ.get("GEMINI_API_KEY", "").strip()
+        )
         try:
             result.answer = generate_answer(api_key, query, context_ids, backend, answer_style)
         except GenerationError as e:
