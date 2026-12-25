@@ -2,6 +2,7 @@
 The query pipeline shared by the Gradio app and evaluation scripts.
 """
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,6 +39,7 @@ class PipelineResult:
     error: bool = False  # True if answer holds an error message
     groundedness: Optional[List[Dict[str, Any]]] = None  # One entry per answer sentence
     verification_error: Optional[str] = None
+    timings_ms: Dict[str, float] = field(default_factory=dict)  # Per-stage wall-clock latency in ms
 
 def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[str] = None,
                  alpha: float = 0.5, fusion: str = "rrf", generate: bool = True,
@@ -73,6 +75,7 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
         raise ValueError(f"Unknown answer_style '{answer_style}'. Expected one of: {', '.join(ANSWER_STYLES)}")
 
     logger.info(f"Processing query: {query} (mode={mode}, fusion={fusion}, alpha={alpha}, backend={backend})")
+    t_total_start = time.perf_counter()
     result = PipelineResult(mode=mode)
 
     context_ids = None  # None tells the generator to answer without context
@@ -88,44 +91,57 @@ def run_pipeline(query: str, mode: str = "hybrid_rerank", *, api_key: Optional[s
             or os.environ.get("GOOGLE_API_KEY", "").strip()
             or os.environ.get("GEMINI_API_KEY", "").strip()
         )
+        t_gen = time.perf_counter()
         try:
             result.answer = generate_answer(api_key, query, context_ids, backend, answer_style)
         except GenerationError as e:
             result.answer = str(e)
             result.error = True
+        result.timings_ms["generation"] = round((time.perf_counter() - t_gen) * 1000.0, 2)
 
         if verify and context_ids and not result.error:
+            t_ver = time.perf_counter()
             try:
                 result.groundedness = verifier.verify(result.answer, context_ids)
             except Exception as e:  # Keep the answer even if the check fails
                 logger.error(f"Groundedness check failed: {e}")
                 result.verification_error = str(e)
+            result.timings_ms["verification"] = round((time.perf_counter() - t_ver) * 1000.0, 2)
 
+    result.timings_ms["total"] = round((time.perf_counter() - t_total_start) * 1000.0, 2)
     return result
 
 def _retrieve(query: str, result: PipelineResult, alpha: float, fusion: str):
-    """Fills in the retrieval fields of result according to its mode."""
+    """Fills in the retrieval fields and stage timings of result according to its mode."""
     mode = result.mode
     if mode != "dense":
+        t0 = time.perf_counter()
         result.bm25_scores = retrieve_lexical(query)
+        result.timings_ms["bm25"] = round((time.perf_counter() - t0) * 1000.0, 2)
     if mode != "bm25":
+        t0 = time.perf_counter()
         result.dense_scores = retrieve_semantic(query)
+        result.timings_ms["dense"] = round((time.perf_counter() - t0) * 1000.0, 2)
 
     if mode == "bm25":
         ranked = result.bm25_scores
     elif mode == "dense":
         ranked = result.dense_scores
     else:
+        t0 = time.perf_counter()
         result.rrf_scores = reciprocal_rank_fusion(result.bm25_scores, result.dense_scores)
         result.weighted_scores = weighted_fusion(result.bm25_scores, result.dense_scores, alpha)
         use_weighted = mode == "hybrid_weighted" or (mode == "hybrid_rerank" and fusion == "weighted")
         ranked = result.weighted_scores if use_weighted else result.rrf_scores
+        result.timings_ms["fusion"] = round((time.perf_counter() - t0) * 1000.0, 2)
 
     result.candidates = sort_fused_results(ranked, TOP_K_FUSED)
     final = result.candidates[:TOP_K_RERANK]
 
     if mode == "hybrid_rerank":
+        t0 = time.perf_counter()
         reranked = reranker.rerank(query, result.candidates, top_k=None)
+        result.timings_ms["rerank"] = round((time.perf_counter() - t0) * 1000.0, 2)
         result.rerank_scores = dict(reranked)
         final = reranked[:TOP_K_RERANK]
 

@@ -50,6 +50,7 @@ def run_one(example: Dict[str, Any], mode: str, args) -> Dict[str, Any]:
         "id": example["id"], "mode": mode, "question": example["question"],
         "gold": example["answer"], "answer": result.answer, "titles": titles,
         "error": result.error and not no_context,
+        "latency_ms": result.timings_ms.get("total"),
     }
     if mode != "llm_only":
         recall = support_recall(titles, example["gold_titles"])
@@ -84,6 +85,7 @@ def summarize(records: List[Dict[str, Any]], modes: List[str]) -> Dict[str, Dict
             "answer_em": mean(rows, "em"),
             "answer_f1": mean(rows, "f1"),
             "grounded": sum(r.get("entailed", 0) for r in rows) / sentences if sentences else None,
+            "avg_ms": mean(rows, "latency_ms"),
         }
     return summary
 

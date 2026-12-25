@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hybrid-rag-lab"
+version = "0.2.0"
+description = "Modular Hybrid RAG system combining BM25, FAISS, RRF/weighted fusion, cross-encoder reranking, dual LLM backends, and NLI groundedness verification."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "gradio>=4.0.0,<7.0.0",
+    "faiss-cpu>=1.8.0",
+    "sentence-transformers>=3.0.0",
+    "transformers>=4.56.0",
+    "datasets>=2.19.0",
+    "sentencepiece>=0.2.0",
+    "protobuf>=4.25.0",
+    "rank-bm25>=0.2.2",
+    "pymupdf>=1.24.0",
+    "beautifulsoup4>=4.12.0",
+    "requests>=2.31.0",
+    "google-genai>=1.0.0",
+    "pandas>=2.0.0",
+    "torch>=2.1.0",
+]
+
+[project.optional-dependencies]
+finetune = [
+    "accelerate>=0.30.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+]
+
+[project.scripts]
+hybrid-rag = "rag_hybrid.app:main"
+hybrid-rag-eval = "rag_hybrid.eval:main"
+hybrid-rag-triplets = "rag_hybrid.make_triplets:main"
+hybrid-rag-finetune = "rag_hybrid.finetune:main"
+
+[tool.setuptools.packages.find]
+include = ["rag_hybrid*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

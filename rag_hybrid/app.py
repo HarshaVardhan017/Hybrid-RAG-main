@@ -162,6 +162,25 @@ def _grounding_report(result, verify: bool):
                    f"{verdicts.count('Neutral')} neutral, {verdicts.count('Contradicted')} contradicted.")
     return summary, pd.DataFrame(rows, columns=GROUNDING_COLUMNS)
 
+STAGE_LABELS = [
+    ("bm25", "BM25"),
+    ("dense", "Dense"),
+    ("fusion", "Fusion"),
+    ("rerank", "Rerank"),
+    ("generation", "Generation"),
+    ("verification", "NLI"),
+]
+
+def _format_timings(timings_ms: dict) -> str:
+    """Formats per-stage latency telemetry as a compact one-line summary."""
+    if not timings_ms:
+        return ""
+    parts = [f"{label}: {timings_ms[key]:.1f} ms" for key, label in STAGE_LABELS if key in timings_ms]
+    total = timings_ms.get("total")
+    if total is not None:
+        return f"Total: {total:.1f} ms" + (f" ({' | '.join(parts)})" if parts else "")
+    return " | ".join(parts)
+
 def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: float,
                  backend: str = GENERATOR_BACKEND, verify: bool = True):
     resolved_key = (
@@ -170,17 +189,17 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
         or os.environ.get("GEMINI_API_KEY", "").strip()
     )
     if backend == "gemini" and not resolved_key:
-        return "Error: Please provide a Gemini API Key (or set GOOGLE_API_KEY).", None, "", "", None
+        return "Error: Please provide a Gemini API Key (or set GOOGLE_API_KEY).", None, "", "", None, ""
         
     if not query.strip():
-        return "Please enter a query.", None, "", "", None
+        return "Please enter a query.", None, "", "", None, ""
         
     fusion = "weighted" if fusion_mode == "Weighted Fusion Mode" else "rrf"
     try:
         result = run_pipeline(query, mode, api_key=resolved_key, alpha=alpha, fusion=fusion,
                               backend=backend, verify=verify)
     except IndexNotBuiltError as e:
-        return f"Error: {e}", None, "", "", None
+        return f"Error: {e}", None, "", "", None, ""
     
     # Visualizer formatting
     # Collect all candidate chunks to show in the table
@@ -229,7 +248,7 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
         chunks_display += f"--- Chunk {cid} (Doc: {doc}, Page: {page}) ---\n{chunk['text']}\n\n"
     
     summary, grounding_df = _grounding_report(result, verify)
-    return result.answer, df, chunks_display, summary, grounding_df
+    return result.answer, df, chunks_display, summary, grounding_df, _format_timings(result.timings_ms)
 
 # --- UI Setup ---
 
@@ -335,6 +354,7 @@ with gr.Blocks(**_blocks_kwargs) as demo:
             
             gr.Markdown("### Answer")
             answer_output = gr.Textbox(label="Generated Answer", lines=6)
+            latency_output = gr.Textbox(label="Stage Latency", interactive=False)
             
             gr.Markdown("### Groundedness Check")
             grounding_summary = gr.Textbox(label="Summary", interactive=False)
@@ -358,12 +378,16 @@ with gr.Blocks(**_blocks_kwargs) as demo:
             ask_btn.click(
                 handle_query,
                 inputs=[api_key_input, query_input, mode_input, fusion_mode, alpha_slider, backend_input, verify_input],
-                outputs=[answer_output, visualizer_output, chunks_output, grounding_summary, grounding_output],
+                outputs=[answer_output, visualizer_output, chunks_output, grounding_summary, grounding_output, latency_output],
                 concurrency_id="index"
             )
 
-if __name__ == "__main__":
+def main():
+    """Console entry point for launching the Gradio web app."""
     if "theme" in _blocks_kwargs:
         demo.launch()
     else:
         demo.launch(theme=_theme)
+
+if __name__ == "__main__":
+    main()

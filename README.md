@@ -1,5 +1,7 @@
 # Hybrid RAG Lab
 
+[![CI](https://github.com/HarshaVardhan017/Hybrid-RAG-main/actions/workflows/ci.yml/badge.svg)](https://github.com/HarshaVardhan017/Hybrid-RAG-main/actions/workflows/ci.yml)
+
 A production-quality Hybrid Retrieval-Augmented Generation (RAG) system using a modular architecture. This system allows you to build a powerful knowledge base from PDFs, raw text, and web URLs, and query it using a combination of lexical (BM25) and semantic (FAISS vector) search, followed by cross-encoder reranking and Google Gemini 3.8 Flash generation.
 
 ## Features
@@ -127,25 +129,34 @@ Hybrid-RAG-main/
 
 ## Setup & Installation
 
-**Prerequisites:** Python 3.8+ 
+**Prerequisites:** Python 3.10+ 
 
 1. **Clone the Repository** and open a terminal in the project root.
-2. **Install Dependencies**:
+2. **Install Dependencies** (or install as an editable package):
    ```bash
-   pip install -r requirements.txt
+   pip install -e .
+   # Or: pip install -r requirements.txt
    ```
-3. **Get a Gemini API Key**:
-   Visit [Google AI Studio](https://aistudio.google.com/app/apikey) to generate an API key. 
+3. **Get a Gemini API Key** (optional if using the Local backend):
+   Visit [Google AI Studio](https://aistudio.google.com/app/apikey) to generate an API key, and either set `GOOGLE_API_KEY` or enter it in the UI.
 
 ## Usage
 
-Start the system by running the main module:
+Start the system with the installed CLI entry point or as a module:
 
 ```bash
-python -m rag_hybrid.app
+hybrid-rag
+# Or: python -m rag_hybrid.app
 ```
 
 The Gradio web interface will boot up locally (usually on `http://127.0.0.1:7860`).
+
+### Run with Docker
+
+```bash
+docker build -t hybrid-rag-lab .
+docker run --rm -p 7860:7860 -e GOOGLE_API_KEY="$GOOGLE_API_KEY" -v hybrid_rag_data:/app/data hybrid-rag-lab
+```
 
 ### 1. Indexing Documents
 Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and URLs as you like. Hitting "Index" will execute extraction, chunking, and dual-index (BM25 + FAISS) construction. The status box lists files or pages that could not be read. Text that is already indexed is not added twice. Indexed chunks and cached embeddings are saved to `data/` (configurable via `RAG_DATA_DIR`, or set `RAG_DATA_DIR=""` to disable) and automatically reloaded on startup. You can inspect indexed documents in the **Indexed Documents** table, remove an individual document with **Remove Document**, or wipe everything with **Clear Knowledge Base**.
