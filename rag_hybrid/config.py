@@ -42,3 +42,6 @@ LOCAL_MAX_NEW_TOKENS = 512
 # Groundedness verifier
 NLI_MODEL_NAME = "cross-encoder/nli-deberta-v3-small"
 NLI_DEVICE = "cpu"  # Leaves GPU memory for the generator
+
+# Persistence directory for saved chunks and cached embeddings (set to "" to disable)
+PERSIST_DIR = os.environ.get("RAG_DATA_DIR", "data")

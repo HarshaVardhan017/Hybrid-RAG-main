@@ -1,3 +1,5 @@
+import json
+import os
 import re
 import math
 import faiss
@@ -10,6 +12,9 @@ from rag_hybrid.utils import get_logger
 from rag_hybrid.storage import storage
 
 logger = get_logger(__name__)
+
+EMBEDDINGS_FILENAME = "embeddings.npz"
+INDEX_META_FILENAME = "index_meta.json"
 
 class PositiveIDFBM25(BM25Okapi):
     """
@@ -71,6 +76,7 @@ class Indexer:
         chunks = storage.get_all_chunks()
         if not chunks:
             logger.warning("No chunks found in storage to index.")
+            self.reset()
             return
 
         logger.info("Rebuilding indices...")
@@ -81,11 +87,13 @@ class Indexer:
         
         embeddings_to_compute = []
         compute_chunk_ids = []
+        active_ids = set()
         
         for chunk in chunks:
             chunk_id = chunk["chunk_id"]
             text = chunk["text"]
             
+            active_ids.add(chunk_id)
             self.index_to_chunk_id.append(chunk_id)
             texts.append(text)
             tokenized_texts.append(re.findall(r"\w+", text.lower())) # Lowercased, punctuation-free tokens for BM25
@@ -93,6 +101,11 @@ class Indexer:
             if chunk_id not in self.embedding_cache:
                 embeddings_to_compute.append(text)
                 compute_chunk_ids.append(chunk_id)
+
+        # Drop cached embeddings for removed chunks
+        for stale_id in list(self.embedding_cache.keys()):
+            if stale_id not in active_ids:
+                del self.embedding_cache[stale_id]
 
         # 1. Build BM25
         logger.info(f"Building BM25 with {len(tokenized_texts)} documents.")
@@ -105,18 +118,65 @@ class Indexer:
             for cid, emb in zip(compute_chunk_ids, new_embeddings):
                 self.embedding_cache[cid] = emb
         
-        # 3. Build FAISS
+        # 3. Build FAISS (infer dim from cached vectors so loading from disk stays lazy)
         logger.info("Building FAISS index.")
-        self.vector_index = faiss.IndexFlatIP(self.embedding_dim)
-        
-        # Collect all embeddings in order
         all_embeddings = np.array([self.embedding_cache[cid] for cid in self.index_to_chunk_id]).astype('float32')
+        dim = int(all_embeddings.shape[1]) if all_embeddings.ndim == 2 else self.embedding_dim
+        self.vector_index = faiss.IndexFlatIP(dim)
         # Ensure normalization (though the encode method normalizes them, doing it here to be safe)
         faiss.normalize_L2(all_embeddings)
         self.vector_index.add(all_embeddings)
         
         self.is_built = True
         logger.info(f"Indexing complete. Indexed {len(self.index_to_chunk_id)} chunks.")
+
+    def save(self, directory: str):
+        """
+        Persists cached chunk embeddings and embedding model metadata to disk.
+        """
+        os.makedirs(directory, exist_ok=True)
+        meta_path = os.path.join(directory, INDEX_META_FILENAME)
+        emb_path = os.path.join(directory, EMBEDDINGS_FILENAME)
+
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump({"embedding_model": EMBEDDING_MODEL_NAME}, f, indent=2)
+
+        if self.embedding_cache:
+            cids = np.array(sorted(self.embedding_cache.keys()), dtype=np.int64)
+            vecs = np.array([self.embedding_cache[int(cid)] for cid in cids], dtype=np.float32)
+            np.savez(emb_path, chunk_ids=cids, embeddings=vecs)
+        elif os.path.exists(emb_path):
+            os.remove(emb_path)
+
+    def load(self, directory: str) -> bool:
+        """
+        Restores cached embeddings from disk (if they match EMBEDDING_MODEL_NAME)
+        and rebuilds BM25 + FAISS indices for any chunks currently in storage.
+        """
+        meta_path = os.path.join(directory, INDEX_META_FILENAME)
+        emb_path = os.path.join(directory, EMBEDDINGS_FILENAME)
+        self.reset()
+
+        if os.path.exists(meta_path) and os.path.exists(emb_path):
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            saved_model = meta.get("embedding_model")
+            if saved_model == EMBEDDING_MODEL_NAME:
+                with np.load(emb_path) as data:
+                    for cid, vec in zip(data["chunk_ids"], data["embeddings"]):
+                        cid_int = int(cid)
+                        if cid_int in storage.chunks:
+                            self.embedding_cache[cid_int] = vec.astype(np.float32)
+            else:
+                logger.info(
+                    f"Saved embeddings use '{saved_model}', current model is "
+                    f"'{EMBEDDING_MODEL_NAME}'; recomputing embeddings."
+                )
+
+        if storage.chunks:
+            self.build_index()
+            return True
+        return False
 
     def reset(self):
         """

@@ -4,10 +4,14 @@ and offline without downloading multi-hundred-MB Hugging Face checkpoints.
 """
 import hashlib
 import math
+import os
 import re
 import sys
 import types
 from unittest.mock import MagicMock
+
+# Keep unit tests isolated from on-disk persistence unless a test opts in
+os.environ.setdefault("RAG_DATA_DIR", "")
 
 import numpy as np
 import pytest

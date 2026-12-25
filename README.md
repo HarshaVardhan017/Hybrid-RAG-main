@@ -148,7 +148,7 @@ python -m rag_hybrid.app
 The Gradio web interface will boot up locally (usually on `http://127.0.0.1:7860`).
 
 ### 1. Indexing Documents
-Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and URLs as you like. Hitting "Index" will execute extraction, chunking, and dual-index (BM25 + FAISS) construction. The status box lists files or pages that could not be read. Text that is already indexed is not added twice, and **Clear Knowledge Base** empties the index for everyone using the app.
+Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and URLs as you like. Hitting "Index" will execute extraction, chunking, and dual-index (BM25 + FAISS) construction. The status box lists files or pages that could not be read. Text that is already indexed is not added twice. Indexed chunks and cached embeddings are saved to `data/` (configurable via `RAG_DATA_DIR`, or set `RAG_DATA_DIR=""` to disable) and automatically reloaded on startup. You can inspect indexed documents in the **Indexed Documents** table, remove an individual document with **Remove Document**, or wipe everything with **Clear Knowledge Base**.
 
 ### 2. Querying and Visualizing
 Navigate to the **Query** tab. 

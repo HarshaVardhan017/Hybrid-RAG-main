@@ -13,7 +13,8 @@ ENV/
 .env
 .env.*
 
-# Evaluation outputs, checkpoints, and fine-tuned models
+# Persisted knowledge base, evaluation outputs, checkpoints, and fine-tuned models
+data/
 results/
 models/
 checkpoints/

@@ -9,27 +9,68 @@ from rag_hybrid.indexing import indexer
 from rag_hybrid.pipeline import run_pipeline, IndexNotBuiltError, MODES
 from rag_hybrid.storage import storage
 from rag_hybrid.utils import get_logger
-from rag_hybrid.config import GENERATOR_BACKEND, LOCAL_MODEL_NAME
+from rag_hybrid.config import GENERATOR_BACKEND, LOCAL_MODEL_NAME, PERSIST_DIR
 
 logger = get_logger(__name__)
+
+# --- Persistence & Document Management ---
+
+DOCS_COLUMNS = ["Document", "Source", "Chunks"]
+
+def _persist():
+    """Saves chunks and cached embeddings to PERSIST_DIR if configured."""
+    if not PERSIST_DIR:
+        return
+    try:
+        storage.save(PERSIST_DIR)
+        indexer.save(PERSIST_DIR)
+    except Exception as e:
+        logger.error(f"Failed to persist knowledge base to {PERSIST_DIR}: {e}")
+
+def _load_persisted():
+    """Restores a previously saved knowledge base from PERSIST_DIR on startup."""
+    if not PERSIST_DIR:
+        return
+    try:
+        if storage.load(PERSIST_DIR):
+            indexer.load(PERSIST_DIR)
+            logger.info(f"Restored {len(storage.chunks)} chunks from {PERSIST_DIR}.")
+    except Exception as e:
+        logger.error(f"Failed to load persisted knowledge base from {PERSIST_DIR}: {e}")
+
+def _documents_table() -> pd.DataFrame:
+    rows = [
+        {"Document": d["document_name"], "Source": d["source"], "Chunks": d["chunks"]}
+        for d in storage.list_documents()
+    ]
+    return pd.DataFrame(rows, columns=DOCS_COLUMNS)
+
+def _doc_choices() -> List[str]:
+    return [d["document_name"] for d in storage.list_documents()]
+
+def _indexing_outputs(status: str):
+    choices = _doc_choices()
+    return status, _documents_table(), gr.update(choices=choices, value=choices[0] if choices else None)
 
 # --- Indexing Callbacks ---
 
 NO_TEXT = "no text could be extracted"
 
 def _index_status(what: str, chunks_before: int) -> str:
-    """Rebuilds the index when new chunks were added (or no index exists yet)."""
+    """Rebuilds and persists the index when new chunks were added (or no index exists yet)."""
     added = len(storage.chunks) - chunks_before
     if not added:
         if not indexer.has_index() and storage.chunks:
             indexer.build_index()
+            _persist()
         return "Already indexed: nothing new was added."
     indexer.build_index()
+    _persist()
     return f"{what} {added} chunks. Index built."
 
 def handle_index_pdf(pdf_files):
     if not pdf_files:
-        return "No PDFs provided."
+        return _indexing_outputs("No PDFs provided.")
     chunks_before = len(storage.chunks)
     read = 0
     problems = []
@@ -50,32 +91,46 @@ def handle_index_pdf(pdf_files):
         elif not failed_pages:
             problems.append(f"{name}: {NO_TEXT}")
     status = _index_status(f"Indexed {read} of {len(pdf_files)} PDFs, resulting in", chunks_before) if read else "Nothing was indexed."
-    return "\n".join([status] + problems)
+    return _indexing_outputs("\n".join([status] + problems))
 
 def handle_index_text(text: str):
     if not text.strip():
-        return "Empty text."
+        return _indexing_outputs("Empty text.")
     chunks_before = len(storage.chunks)
     if not ingest_text(text, "Raw Text"):
-        return f"Nothing was indexed: {NO_TEXT}."
-    return _index_status("Indexed text into", chunks_before)
+        return _indexing_outputs(f"Nothing was indexed: {NO_TEXT}.")
+    return _indexing_outputs(_index_status("Indexed text into", chunks_before))
 
 def handle_index_url(url: str):
     if not url.strip():
-        return "Empty URL."
+        return _indexing_outputs("Empty URL.")
     chunks_before = len(storage.chunks)
     try:
         ids = ingest_url(url)
     except IngestionError as e:
-        return f"Nothing was indexed: {e}."
+        return _indexing_outputs(f"Nothing was indexed: {e}.")
     if not ids:
-        return f"Nothing was indexed: {NO_TEXT}."
-    return _index_status("Indexed URL into", chunks_before)
+        return _indexing_outputs(f"Nothing was indexed: {NO_TEXT}.")
+    return _indexing_outputs(_index_status("Indexed URL into", chunks_before))
+
+def handle_delete_document(doc_name: str):
+    if not doc_name:
+        return _indexing_outputs("No document selected.")
+    removed = storage.remove_document(doc_name)
+    if not removed:
+        return _indexing_outputs(f"Document '{doc_name}' was not found.")
+    if storage.chunks:
+        indexer.build_index()
+    else:
+        indexer.reset()
+    _persist()
+    return _indexing_outputs(f"Removed '{doc_name}' ({removed} chunks).")
 
 def handle_clear():
     storage.clear()
     indexer.reset()
-    return "Knowledge base cleared."
+    _persist()
+    return _indexing_outputs("Knowledge base cleared.")
 
 # --- Query Callback ---
 
@@ -178,6 +233,8 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
 
 # --- UI Setup ---
 
+_load_persisted()
+
 _theme = gr.themes.Soft()
 _blocks_kwargs = {"title": "Hybrid RAG Lab"}
 try:
@@ -209,13 +266,32 @@ with gr.Blocks(**_blocks_kwargs) as demo:
                     url_btn = gr.Button("Index URL")
                     
             status_output = gr.Textbox(label="Indexing Status", interactive=False)
-            clear_btn = gr.Button("Clear Knowledge Base", variant="stop")
+
+            gr.Markdown("### Indexed Documents")
+            _initial_choices = _doc_choices()
+            docs_table = gr.Dataframe(
+                value=_documents_table(),
+                headers=DOCS_COLUMNS,
+                datatype=["str", "str", "number"],
+                label="Current Knowledge Base",
+                interactive=False,
+            )
+            with gr.Row():
+                doc_selector = gr.Dropdown(
+                    choices=_initial_choices,
+                    value=_initial_choices[0] if _initial_choices else None,
+                    label="Document to remove",
+                )
+                delete_btn = gr.Button("Remove Document", variant="secondary")
+                clear_btn = gr.Button("Clear Knowledge Base", variant="stop")
             
+            _index_targets = [status_output, docs_table, doc_selector]
             # One shared queue, so nothing is cleared or rebuilt while another action is using it
-            pdf_btn.click(handle_index_pdf, inputs=[pdf_input], outputs=[status_output], concurrency_id="index")
-            text_btn.click(handle_index_text, inputs=[text_input], outputs=[status_output], concurrency_id="index")
-            url_btn.click(handle_index_url, inputs=[url_input], outputs=[status_output], concurrency_id="index")
-            clear_btn.click(handle_clear, outputs=[status_output], concurrency_id="index")
+            pdf_btn.click(handle_index_pdf, inputs=[pdf_input], outputs=_index_targets, concurrency_id="index")
+            text_btn.click(handle_index_text, inputs=[text_input], outputs=_index_targets, concurrency_id="index")
+            url_btn.click(handle_index_url, inputs=[url_input], outputs=_index_targets, concurrency_id="index")
+            delete_btn.click(handle_delete_document, inputs=[doc_selector], outputs=_index_targets, concurrency_id="index")
+            clear_btn.click(handle_clear, outputs=_index_targets, concurrency_id="index")
             
         # TAB 2: Query
         with gr.Tab("Query"):
