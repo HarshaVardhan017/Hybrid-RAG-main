@@ -95,6 +95,34 @@ The script holds out 20% of the triplets, keeping each query and positive chunk 
 
 To use the fine-tuned model in the app or in eval scripts, start them with `EMBEDDING_MODEL_NAME=models/minilm-finetuned`.
 
+## Benchmark Results
+
+Both `eval.py` and `finetune.py` automatically export Markdown tables (`summary.md` and `comparison.md`) alongside their JSON reports so you can paste measured runs directly here.
+
+### HotpotQA Pooled Ablation (200 validation questions, seed 42)
+
+*Run `hybrid-rag-eval --output results/local --backend local` and paste `results/local/summary.md`:*
+
+| mode | questions | errors | recall@5 | full_support@5 | answer_em | answer_f1 | grounded | avg_ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `llm_only` | TBD | - | - | - | - | - | - | - |
+| `bm25` | TBD | - | - | - | - | - | - | - |
+| `dense` | TBD | - | - | - | - | - | - | - |
+| `hybrid_rrf` | TBD | - | - | - | - | - | - | - |
+| `hybrid_weighted` | TBD | - | - | - | - | - | - | - |
+| `hybrid_rerank` | TBD | - | - | - | - | - | - | - |
+
+### Bi-Encoder Fine-Tuning (`all-MiniLM-L6-v2` on HotpotQA triplets)
+
+*Run `hybrid-rag-triplets --output triplets.jsonl && hybrid-rag-finetune --data triplets.jsonl --output models/minilm-finetuned` and paste `models/minilm-finetuned/comparison.md`:*
+
+| metric | zero-shot | fine-tuned | delta |
+|---|---:|---:|---:|
+| `recall@1` | TBD | TBD | - |
+| `recall@5` | TBD | TBD | - |
+| `mrr@10` | TBD | TBD | - |
+| `triplet_accuracy` | TBD | TBD | - |
+
 ## Hybrid RAG Architecture
 
 ![Hybrid RAG Architecture](assets/architecture.png)

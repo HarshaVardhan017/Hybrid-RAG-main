@@ -116,6 +116,17 @@ def train(model, train_rows: List[Dict[str, str]], output_dir: str, epochs: int,
         loss=losses.MultipleNegativesRankingLoss(model),
     ).train()
 
+def format_markdown_comparison(before: Dict[str, float], after: Dict[str, float]) -> str:
+    """Formats zero-shot vs fine-tuned retrieval metrics as a Markdown table."""
+    lines = [
+        "| metric | zero-shot | fine-tuned | delta |",
+        "|---|---:|---:|---:|",
+    ]
+    for key in before:
+        delta = after[key] - before[key]
+        lines.append(f"| `{key}` | {before[key]:.3f} | {after[key]:.3f} | {delta:+.3f} |")
+    return "\n".join(lines)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", required=True, help="JSONL file of triplets")
@@ -145,6 +156,8 @@ def main():
               "corpus_chunks": len(corpus), "zero_shot": before, "fine_tuned": after}
     with open(os.path.join(args.output, "comparison.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
+    with open(os.path.join(args.output, "comparison.md"), "w", encoding="utf-8") as f:
+        f.write(format_markdown_comparison(before, after) + "\n")
 
     print(f"\n{'metric':<18}{'zero-shot':>10}{'fine-tuned':>12}")
     for key in before:

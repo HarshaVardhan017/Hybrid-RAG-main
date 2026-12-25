@@ -2,7 +2,7 @@ import inspect
 import os
 import gradio as gr
 import pandas as pd
-from typing import List, Tuple
+from typing import List
 
 from rag_hybrid.ingestion import ingest_pdf, ingest_url, ingest_text, IngestionError
 from rag_hybrid.indexing import indexer

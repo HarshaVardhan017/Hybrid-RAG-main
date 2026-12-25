@@ -1,6 +1,5 @@
 from typing import Dict, List, Tuple
 from collections import defaultdict
-import numpy as np
 
 from rag_hybrid.config import RRF_K
 from rag_hybrid.utils import get_logger

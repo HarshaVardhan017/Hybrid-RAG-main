@@ -97,6 +97,19 @@ def format_table(summary: Dict[str, Dict[str, Any]]) -> str:
         lines.append(f"{mode:<17}" + "".join(f"{c:>16}" for c in cells))
     return "\n".join(lines)
 
+def format_markdown_table(summary: Dict[str, Dict[str, Any]]) -> str:
+    """Formats the evaluation summary as a GitHub-Flavored Markdown table."""
+    if not summary:
+        return ""
+    columns = list(next(iter(summary.values())))
+    header = "| mode | " + " | ".join(columns) + " |"
+    sep = "|---|" + "|".join(["---:"] * len(columns)) + "|"
+    rows = []
+    for mode, row in summary.items():
+        cells = ["-" if v is None else str(v) if isinstance(v, int) else f"{v:.3f}" for v in row.values()]
+        rows.append(f"| `{mode}` | " + " | ".join(cells) + " |")
+    return "\n".join([header, sep] + rows)
+
 def run_settings(args) -> Dict[str, Any]:
     """Everything that changes the results, so that a resumed run cannot mix settings."""
     return {
@@ -187,6 +200,8 @@ def main():
     summary = summarize([r for r in records if r["id"] in ids], modes)
     with open(os.path.join(args.output, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
+    with open(os.path.join(args.output, "summary.md"), "w", encoding="utf-8") as f:
+        f.write(format_markdown_table(summary) + "\n")
     print("\n" + format_table(summary))
 
 if __name__ == "__main__":

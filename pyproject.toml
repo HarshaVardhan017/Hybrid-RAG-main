@@ -46,3 +46,10 @@ include = ["rag_hybrid*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F", "E4", "E7", "E9"]

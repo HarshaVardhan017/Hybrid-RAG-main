@@ -2,10 +2,11 @@ from unittest.mock import patch
 import pytest
 
 from rag_hybrid.ingestion import ingest_text
-from rag_hybrid.verifier import split_sentences, GroundednessVerifier, ENTAILED, NEUTRAL, CONTRADICTED
+from rag_hybrid.verifier import split_sentences, GroundednessVerifier, ENTAILED, CONTRADICTED
 from rag_hybrid.hotpot import normalize_answer, exact_match, answer_f1, support_recall
 from rag_hybrid.make_triplets import triplets_for
-from rag_hybrid.finetune import split_triplets
+from rag_hybrid.finetune import split_triplets, format_markdown_comparison
+from rag_hybrid.eval import format_markdown_table
 
 
 def test_split_sentences_strips_citations_and_markdown():
@@ -94,3 +95,17 @@ def test_make_triplets_and_union_find_leak_free_split():
 
     assert train_queries.isdisjoint(test_queries)
     assert train_pos.isdisjoint(test_pos)
+
+
+def test_markdown_benchmark_formatters():
+    summary = {
+        "bm25": {"questions": 200, "errors": 0, "recall@5": 0.625, "avg_ms": 4.2},
+        "hybrid_rerank": {"questions": 200, "errors": 0, "recall@5": 0.810, "avg_ms": 42.5},
+    }
+    md = format_markdown_table(summary)
+    assert "| mode | questions | errors | recall@5 | avg_ms |" in md
+    assert "| `hybrid_rerank` | 200 | 0 | 0.810 | 42.500 |" in md
+
+    comp = format_markdown_comparison({"recall@5": 0.60, "mrr@10": 0.45}, {"recall@5": 0.72, "mrr@10": 0.55})
+    assert "| `recall@5` | 0.600 | 0.720 | +0.120 |" in comp
+    assert "| `mrr@10` | 0.450 | 0.550 | +0.100 |" in comp
