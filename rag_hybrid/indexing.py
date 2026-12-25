@@ -3,8 +3,7 @@ import math
 import faiss
 from rank_bm25 import BM25Okapi
 import numpy as np
-from sentence_transformers import SentenceTransformer
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Optional
 
 from rag_hybrid.config import EMBEDDING_MODEL_NAME
 from rag_hybrid.utils import get_logger
@@ -25,28 +24,45 @@ class PositiveIDFBM25(BM25Okapi):
 class Indexer:
     """
     Handles BM25 and FAISS vector indexing.
-    Caches embeddings to avoid recomputation if chunks are unchanged.
+    Loads the embedding model on first use and caches embeddings per chunk.
     """
     def __init__(self):
-        logger.info(f"Loading Embedding Model: {EMBEDDING_MODEL_NAME}")
-        self.encoder = SentenceTransformer(EMBEDDING_MODEL_NAME)
-        self.embedding_dim = self.encoder.get_sentence_embedding_dimension()
-        
+        self._encoder = None
+        self._embedding_dim: Optional[int] = None
+
         # BM25 Lexical Index
         self.bm25_index: BM25Okapi = None
-        
+
         # FAISS Vector Index (Inner Product)
         # We need to normalize embeddings before adding to IndexFlatIP to get Cosine Similarity
         self.vector_index: faiss.IndexFlatIP = None
-        
+
         # Mapping from index row to global chunk_id
         self.index_to_chunk_id: List[int] = []
-        
+
         # Local cache for embeddings: chunk_id -> np.ndarray
         self.embedding_cache: Dict[int, np.ndarray] = {}
-        
+
         # Flag to indicate if we need to rebuild the index
         self.is_built = False
+
+    def _load_encoder(self):
+        if self._encoder is None:
+            from sentence_transformers import SentenceTransformer
+
+            logger.info(f"Loading Embedding Model: {EMBEDDING_MODEL_NAME}")
+            self._encoder = SentenceTransformer(EMBEDDING_MODEL_NAME)
+            self._embedding_dim = self._encoder.get_sentence_embedding_dimension()
+
+    @property
+    def encoder(self):
+        self._load_encoder()
+        return self._encoder
+
+    @property
+    def embedding_dim(self) -> int:
+        self._load_encoder()
+        return self._embedding_dim
 
     def build_index(self):
         """

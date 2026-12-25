@@ -2,7 +2,6 @@ import re
 import requests
 from bs4 import BeautifulSoup
 import pymupdf
-from transformers import AutoTokenizer
 from typing import List, Optional, Tuple
 
 from rag_hybrid.config import CHUNK_SIZE, CHUNK_OVERLAP, EMBEDDING_MODEL_NAME
@@ -11,7 +10,17 @@ from rag_hybrid.storage import storage
 
 logger = get_logger(__name__)
 
-tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME)
+_tokenizer = None
+
+def _get_tokenizer():
+    """Loads the embedding model tokenizer on first use."""
+    global _tokenizer
+    if _tokenizer is None:
+        from transformers import AutoTokenizer
+
+        logger.info(f"Loading tokenizer: {EMBEDDING_MODEL_NAME}")
+        _tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME)
+    return _tokenizer
 
 class IngestionError(Exception):
     """Raised when a document cannot be read at all."""
@@ -25,7 +34,7 @@ def _count_word_tokens(text: str) -> List[Tuple[str, int]]:
     if not words:
         return []
 
-    token_ids = tokenizer(words, add_special_tokens=False, verbose=False)["input_ids"]
+    token_ids = _get_tokenizer()(words, add_special_tokens=False, verbose=False)["input_ids"]
     units = []
     for word, ids in zip(words, token_ids):
         if len(ids) > CHUNK_SIZE and len(word) > 1:

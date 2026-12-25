@@ -1,6 +1,4 @@
 from typing import List, Tuple
-from sentence_transformers import CrossEncoder
-import numpy as np
 
 from rag_hybrid.config import CROSS_ENCODER_MODEL_NAME, TOP_K_RERANK
 from rag_hybrid.utils import get_logger
@@ -9,9 +7,23 @@ from rag_hybrid.storage import storage
 logger = get_logger(__name__)
 
 class Reranker:
+    """
+    Cross-encoder reranker loaded on first use.
+    """
     def __init__(self):
+        self._model = None
+
+    def _load(self):
+        from sentence_transformers import CrossEncoder
+
         logger.info(f"Loading Cross-Encoder Model: {CROSS_ENCODER_MODEL_NAME}")
-        self.model = CrossEncoder(CROSS_ENCODER_MODEL_NAME, max_length=512)
+        self._model = CrossEncoder(CROSS_ENCODER_MODEL_NAME, max_length=512)
+
+    @property
+    def model(self):
+        if self._model is None:
+            self._load()
+        return self._model
         
     def rerank(self, query: str, fused_results: List[Tuple[int, float]], top_k: int = TOP_K_RERANK) -> List[Tuple[int, float]]:
         """
