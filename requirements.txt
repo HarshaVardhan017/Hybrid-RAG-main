@@ -9,6 +9,6 @@ rank-bm25
 pymupdf>=1.24.0
 beautifulsoup4
 requests
-google-generativeai
+google-genai
 pandas
 torch

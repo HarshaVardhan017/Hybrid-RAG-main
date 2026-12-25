@@ -1,7 +1,9 @@
 """
 Answer generation with Gemini or a local open-weight model. Both get the same prompt.
+
+The Gemini SDK (google-genai) is imported only when the Gemini backend is used,
+so the local backend works without it.
 """
-import google.generativeai as genai
 from typing import List, Optional, Tuple
 
 from rag_hybrid.config import (
@@ -58,16 +60,41 @@ def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]],
                 else "Instructions:\nCite chunk IDs. If insufficient information, say so."))
 
 def _generate_gemini(api_key: str, system: str, user: str) -> str:
-    genai.configure(api_key=api_key.strip())
-    generation_config = genai.types.GenerationConfig(
-        temperature=GENERATION_TEMPERATURE,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
-    )
-    model = genai.GenerativeModel(GEMINI_MODEL_NAME)
-    response = model.generate_content(
-        f"System:\n{system}\n\n{user}",
-        generation_config=generation_config
-    )
+    """
+    Calls Gemini with a client created for this request only, so the key of one
+    user is never stored in global state that another request could pick up.
+    """
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as e:
+        raise GenerationError(
+            "The Gemini backend needs the google-genai package. "
+            "Install it with: pip install google-genai"
+        ) from e
+
+    client = genai.Client(api_key=api_key.strip())
+    try:
+        response = client.models.generate_content(
+            model=GEMINI_MODEL_NAME,
+            contents=user,
+            config=types.GenerateContentConfig(
+                system_instruction=system,
+                temperature=GENERATION_TEMPERATURE,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
+            ),
+        )
+    finally:
+        client.close()
+
+    if not response.text:
+        # Blocked prompts and answers cut off by the token limit come back without text
+        candidates = response.candidates or []
+        reason = candidates[0].finish_reason if candidates else None
+        raise GenerationError(
+            "Error during generation: Gemini returned no text"
+            + (f" (finish reason: {reason})." if reason else ".")
+        )
     return response.text
 
 class LocalGenerator:
@@ -159,6 +186,8 @@ def generate_answer(api_key: str, query: str, retrieved_chunk_ids: Optional[List
             answer = local_generator.generate(system, user)
         else:
             answer = _generate_gemini(api_key, system, user)
+    except GenerationError:
+        raise
     except Exception as e:
         logger.error(f"Error during {backend} generation: {e}")
         hint = ' Set LOCAL_DEVICE = "cpu" in config.py.' if backend == "local" and "out of memory" in str(e).lower() else ""

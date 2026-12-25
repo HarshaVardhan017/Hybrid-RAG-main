@@ -221,14 +221,25 @@ def _install_model_and_optional_stubs():
         fake_requests.get = MagicMock()
         sys.modules["requests"] = fake_requests
 
-    if "google.generativeai" not in sys.modules:
+    try:
+        from google import genai  # noqa: F401
+        from google.genai import types as _genai_types  # noqa: F401
+    except ImportError:
+        # Minimal stand-in for google-genai; tests patch genai.Client as needed
         google_mod = sys.modules.setdefault("google", types.ModuleType("google"))
-        genai_mod = types.ModuleType("google.generativeai")
-        genai_mod.configure = MagicMock()
-        genai_mod.types = types.SimpleNamespace(GenerationConfig=MagicMock())
-        genai_mod.GenerativeModel = MagicMock()
-        google_mod.generativeai = genai_mod
-        sys.modules["google.generativeai"] = genai_mod
+        genai_mod = types.ModuleType("google.genai")
+        genai_types_mod = types.ModuleType("google.genai.types")
+
+        class GenerateContentConfig:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        genai_types_mod.GenerateContentConfig = GenerateContentConfig
+        genai_mod.types = genai_types_mod
+        genai_mod.Client = MagicMock()
+        google_mod.genai = genai_mod
+        sys.modules["google.genai"] = genai_mod
+        sys.modules["google.genai.types"] = genai_types_mod
 
 
 _install_model_and_optional_stubs()
