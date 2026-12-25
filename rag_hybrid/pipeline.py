@@ -125,7 +125,8 @@ def _retrieve(query: str, result: PipelineResult, alpha: float, fusion: str):
     final = result.candidates[:TOP_K_RERANK]
 
     if mode == "hybrid_rerank":
-        final = reranker.rerank(query, result.candidates)
-        result.rerank_scores = dict(final)
+        reranked = reranker.rerank(query, result.candidates, top_k=None)
+        result.rerank_scores = dict(reranked)
+        final = reranked[:TOP_K_RERANK]
 
     result.chunk_ids = [chunk_id for chunk_id, _ in final]

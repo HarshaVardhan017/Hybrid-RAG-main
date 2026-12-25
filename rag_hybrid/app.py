@@ -133,7 +133,18 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
     final_rank_map = {cid: rank + 1 for rank, cid in enumerate(final_chunk_ids)}
     rerank_score_map = result.rerank_scores or {}
     
-    for cid, _ in result.candidates:
+    ordered_candidates = result.candidates
+    if rerank_score_map:
+        ordered_candidates = sorted(
+            result.candidates,
+            key=lambda item: (
+                0 if item[0] in final_rank_map else 1,
+                final_rank_map.get(item[0], 0),
+                -rerank_score_map.get(item[0], float("-inf")),
+            ),
+        )
+
+    for cid, _ in ordered_candidates:
         chunk = storage.get_chunk(cid)
         preview = chunk["text"][:150].replace("\n", " ") + "..." if chunk else "N/A"
         
