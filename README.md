@@ -95,31 +95,34 @@ To use the fine-tuned model in the app or in eval scripts, start them with `EMBE
 
 ## Hybrid RAG Architecture
 
-![Hybrid RAG Architecture](Hybrid_RAG%20architecture.png)
+![Hybrid RAG Architecture](assets/architecture.png)
 
 ## System Architecture
 
 The project maintains a strict, modular separation of concerns designed for future extensibility:
 
 ```text
-rag_hybrid/
-│
-├── app.py          # Gradio Web UI and main application entry point
-├── pipeline.py     # run_pipeline(): the query path and its ablation modes
-├── ingestion.py    # Document parsing (PyMuPDF, bs4) and chunking logic
-├── indexing.py     # Index building for BM25 and FAISS FlatIP (cosine similarity)
-├── retrieval.py    # Independent lexical and semantic search executors
-├── fusion.py       # RRF and Weighted fusion combination equations
-├── rerank.py       # ms-marco cross-encoder deep contextual rescoring
-├── generation.py   # Gemini and local Transformer answer generation
-├── verifier.py     # NLI groundedness check
-├── finetune.py     # Bi-encoder fine-tuning and comparison
-├── hotpot.py       # HotpotQA loading and scoring
-├── eval.py         # Evaluation of the pipeline modes on HotpotQA
-├── make_triplets.py # Training triplets from HotpotQA
-├── storage.py      # In-memory document storage and chunk retrieval
-├── config.py       # Centralized hyperparameters (Chunk dimensions, top_k values)
-└── utils.py        # Centralized logging and helper functions
+Hybrid-RAG-main/
+├── assets/
+│   └── architecture.png
+├── rag_hybrid/
+│   ├── app.py          # Gradio Web UI and main application entry point
+│   ├── pipeline.py     # run_pipeline(): the query path and its ablation modes
+│   ├── ingestion.py    # Document parsing (PyMuPDF, bs4) and chunking logic
+│   ├── indexing.py     # Index building for BM25 and FAISS FlatIP (cosine similarity)
+│   ├── retrieval.py    # Independent lexical and semantic search executors
+│   ├── fusion.py       # RRF and Weighted fusion combination equations
+│   ├── rerank.py       # ms-marco cross-encoder deep contextual rescoring
+│   ├── generation.py   # Gemini and local Transformer answer generation
+│   ├── verifier.py     # NLI groundedness check
+│   ├── finetune.py     # Bi-encoder fine-tuning and comparison
+│   ├── hotpot.py       # HotpotQA loading and scoring
+│   ├── eval.py         # Evaluation of the pipeline modes on HotpotQA
+│   ├── make_triplets.py # Training triplets from HotpotQA
+│   ├── storage.py      # In-memory document storage and chunk retrieval
+│   ├── config.py       # Centralized hyperparameters (Chunk dimensions, top_k values)
+│   └── utils.py        # Centralized logging and helper functions
+└── tests/              # Automated unit test suite
 ```
 
 ## Setup & Installation
@@ -143,11 +146,6 @@ python -m rag_hybrid.app
 ```
 
 The Gradio web interface will boot up locally (usually on `http://127.0.0.1:7860`).
-
-
-## Demo Video
-
-![Hybrid RAG Demo](hybrid_RAG_demo.mp4)
 
 ### 1. Indexing Documents
 Navigate to the **Indexing** tab. You can add as many PDFs, text snippets, and URLs as you like. Hitting "Index" will execute extraction, chunking, and dual-index (BM25 + FAISS) construction. The status box lists files or pages that could not be read. Text that is already indexed is not added twice, and **Clear Knowledge Base** empties the index for everyone using the app.
@@ -182,6 +180,14 @@ for mode in MODES:
 - `backend="local"` uses the local model.
 - `verify=True` fills `result.groundedness` with one verdict per sentence.
 - If generation fails, `result.error` is `True` and `result.answer` holds the message, so skip those when scoring.
+
+## Testing
+
+Run the automated unit test suite from the repository root:
+
+```bash
+pytest -q
+```
 
 ## Configuration Tuning
 All system hyperparameters can be adjusted within `rag_hybrid/config.py`.
