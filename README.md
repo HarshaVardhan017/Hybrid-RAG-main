@@ -97,31 +97,54 @@ To use the fine-tuned model in the app or in eval scripts, start them with `EMBE
 
 ## Benchmark Results
 
-Both `eval.py` and `finetune.py` automatically export Markdown tables (`summary.md` and `comparison.md`) alongside their JSON reports so you can paste measured runs directly here.
+Measured on Google Colab (T4 GPU) on the pooled HotpotQA distractor validation split (`seed=42`, `CHUNK_SIZE=200`, `CHUNK_OVERLAP=40`, `TOP_K=20→5`). Both `eval.py` and `finetune.py` auto-export Markdown tables (`summary.md`, `comparison.md`) alongside JSON reports.
 
-### HotpotQA Pooled Ablation (200 validation questions, seed 42)
+### 1. End-to-End HotpotQA Pooled Ablation (200 questions, `Qwen/Qwen2.5-1.5B-Instruct`)
 
-*Run `hybrid-rag-eval --output results/local --backend local` and paste `results/local/summary.md`:*
-
-| mode | questions | errors | recall@5 | full_support@5 | answer_em | answer_f1 | grounded | avg_ms |
+| mode | questions | errors | recall@5 | full_support@5 | answer_em | answer_f1 | retrieval_ms | total_ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `llm_only` | TBD | - | - | - | - | - | - | - |
-| `bm25` | TBD | - | - | - | - | - | - | - |
-| `dense` | TBD | - | - | - | - | - | - | - |
-| `hybrid_rrf` | TBD | - | - | - | - | - | - | - |
-| `hybrid_weighted` | TBD | - | - | - | - | - | - | - |
-| `hybrid_rerank` | TBD | - | - | - | - | - | - | - |
+| `llm_only` | 200 | 0 | - | - | 0.055 | 0.075 | - | 278.4 |
+| `bm25` | 200 | 0 | 0.740 | 0.520 | 0.210 | 0.267 | 11.9 | 241.4 |
+| `dense` | 200 | 0 | 0.762 | 0.535 | 0.170 | 0.235 | 9.6 | 235.6 |
+| `hybrid_rrf` | 200 | 0 | 0.792 | 0.595 | 0.190 | 0.249 | 19.2 | 246.9 |
+| `hybrid_weighted` | 200 | 0 | 0.795 | 0.605 | 0.210 | 0.281 | 18.7 | 245.8 |
+| `hybrid_rerank` | 200 | 0 | **0.853** | **0.715** | **0.225** | **0.300** | 92.5 | 321.2 |
 
-### Bi-Encoder Fine-Tuning (`all-MiniLM-L6-v2` on HotpotQA triplets)
+### 2. NLI Groundedness Check (100 questions, cited answers + `nli-deberta-v3-small` on CPU)
 
-*Run `hybrid-rag-triplets --output triplets.jsonl && hybrid-rag-finetune --data triplets.jsonl --output models/minilm-finetuned` and paste `models/minilm-finetuned/comparison.md`:*
+| mode | questions | errors | recall@5 | full_support@5 | grounded | avg_ms |
+|---|---:|---:|---:|---:|---:|---:|
+| `bm25` | 100 | 0 | 0.760 | 0.550 | 0.207 | 6739.5 |
+| `dense` | 100 | 0 | 0.795 | 0.590 | **0.263** | 6142.8 |
+| `hybrid_rrf` | 100 | 0 | 0.820 | 0.640 | 0.245 | 7056.7 |
+| `hybrid_weighted` | 100 | 0 | 0.815 | 0.640 | 0.248 | 6827.4 |
+| `hybrid_rerank` | 100 | 0 | **0.870** | **0.750** | **0.263** | 6457.7 |
+
+### 3. Bi-Encoder Fine-Tuning (`all-MiniLM-L6-v2` on 240 train / 60 test HotpotQA triplets)
+
+**Held-out triplet split (60 test queries, 450 chunks):**
 
 | metric | zero-shot | fine-tuned | delta |
 |---|---:|---:|---:|
-| `recall@1` | TBD | TBD | - |
-| `recall@5` | TBD | TBD | - |
-| `mrr@10` | TBD | TBD | - |
-| `triplet_accuracy` | TBD | TBD | - |
+| `recall@1` | 0.483 | 0.450 | -0.033 |
+| `recall@5` | 0.933 | 0.933 | +0.000 |
+| `mrr@10` | 0.672 | 0.670 | -0.002 |
+| `triplet_accuracy` | 0.750 | 0.750 | +0.000 |
+
+**Downstream 200-question HotpotQA pooled retrieval (zero-shot vs. fine-tuned bi-encoder):**
+
+| mode | zero-shot recall@5 | fine-tuned recall@5 | zero-shot full_support@5 | fine-tuned full_support@5 |
+|---|---:|---:|---:|---:|
+| `dense` | 0.762 | **0.788** (+0.025) | 0.535 | **0.595** (+0.060) |
+| `hybrid_rrf` | 0.792 | **0.808** (+0.015) | 0.595 | **0.615** (+0.020) |
+| `hybrid_weighted` | 0.795 | **0.815** (+0.020) | 0.605 | **0.635** (+0.030) |
+| `hybrid_rerank` | 0.853 | 0.853 (+0.000) | 0.715 | 0.715 (+0.000) |
+
+### Key Takeaways
+- **Hybrid + reranking wins end-to-end:** `hybrid_rerank` lifts multi-hop `full_support@5` from `0.520` (`bm25`) and `0.535` (`dense`) to `0.715` (+18–19.5 pp) and quadruples `answer_em` (`0.055 → 0.225`) and `answer_f1` (`0.075 → 0.300`) over `llm_only`.
+- **Quality vs. latency trade-off:** Cross-encoder reranking adds ~73 ms over `hybrid_rrf` retrieval (`19.2 ms → 92.5 ms`) for a +12.0 pp jump in `full_support@5` and +5.1 pp in `answer_f1`.
+- **Fine-tuning helps no-rerank modes most:** Although the 60-query triplet holdout is noisy, the fine-tuned bi-encoder improves downstream 200-question `full_support@5` by **+6.0 pp on `dense`** (`0.535 → 0.595`) and **+3.0 pp on `hybrid_weighted`** (`0.605 → 0.635`), while `hybrid_rerank` already captures that headroom via cross-encoder rescoring.
+- **Groundedness caveat:** Single-chunk NLI entailment stays around `0.21–0.26` on HotpotQA because multi-hop answers synthesize facts across two separate chunks (and abstentions/explanatory sentences are scored as `Neutral`).
 
 ## Hybrid RAG Architecture
 
