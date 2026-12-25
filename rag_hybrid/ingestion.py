@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 import pymupdf
@@ -166,27 +167,42 @@ def ingest_pdf(file_path: str, doc_name: str, failed_pages: Optional[List[int]] 
                     failed_pages.append(i+1)
     return chunk_ids
 
+URL_USER_AGENT = "Hybrid-RAG-Lab/1.0 (+https://github.com/HarshaVardhan017/Hybrid-RAG-main)"
+
 def ingest_url(url: str) -> List[int]:
     """
-    Extracts content from a blog URL, cleans it, chunks it, and adds to storage.
+    Extracts content from a web URL, cleans it, chunks it, and adds to storage.
 
     Raises:
-        IngestionError: If the page cannot be fetched or parsed.
+        IngestionError: If the URL is invalid, cannot be fetched, or returns
+            non-text content.
     """
+    url = url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise IngestionError("could not load the URL (only http:// and https:// URLs are supported)")
+
     logger.info(f"Ingesting URL: {url}")
     try:
-        response = requests.get(url, timeout=10)
+        response = requests.get(url, timeout=10, headers={"User-Agent": URL_USER_AGENT})
         response.raise_for_status()
-        soup = BeautifulSoup(response.content, "html.parser")
-        
-        # Remove scripts, styles, nav, headers, footers
-        for tag in soup(["script", "style", "nav", "header", "footer", "aside"]):
-            tag.decompose()
-            
-        # Get main text
-        text = str(soup.get_text(separator="\n\n"))
-        
+
+        content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type and not (content_type.startswith("text/") or content_type == "application/xhtml+xml"):
+            raise IngestionError(f"could not load the URL (unsupported content type: {content_type})")
+
+        if content_type == "text/plain":
+            text = response.text
+        else:
+            soup = BeautifulSoup(response.content, "html.parser")
+            # Remove scripts, styles, nav, headers, footers
+            for tag in soup(["script", "style", "nav", "header", "footer", "aside"]):
+                tag.decompose()
+            text = str(soup.get_text(separator="\n\n"))
+
         return split_into_chunks(text, source="URL", doc_name=url)
+    except IngestionError:
+        raise
     except Exception as e:
         logger.error(f"Error ingesting URL {url}: {e}")
         raise IngestionError(f"could not load the URL ({str(e) or type(e).__name__})") from e

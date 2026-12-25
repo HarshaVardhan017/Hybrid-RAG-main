@@ -1,3 +1,4 @@
+import inspect
 import os
 import gradio as gr
 import pandas as pd
@@ -17,11 +18,13 @@ logger = get_logger(__name__)
 NO_TEXT = "no text could be extracted"
 
 def _index_status(what: str, chunks_before: int) -> str:
-    """Rebuilds the index and says how many chunks the last ingestion added."""
-    indexer.build_index()
+    """Rebuilds the index when new chunks were added (or no index exists yet)."""
     added = len(storage.chunks) - chunks_before
     if not added:
+        if not indexer.has_index() and storage.chunks:
+            indexer.build_index()
         return "Already indexed: nothing new was added."
+    indexer.build_index()
     return f"{what} {added} chunks. Index built."
 
 def handle_index_pdf(pdf_files):
@@ -175,7 +178,15 @@ def handle_query(api_key: str, query: str, mode: str, fusion_mode: str, alpha: f
 
 # --- UI Setup ---
 
-with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
+_theme = gr.themes.Soft()
+_blocks_kwargs = {"title": "Hybrid RAG Lab"}
+try:
+    if "theme" in inspect.signature(gr.Blocks.__init__).parameters:
+        _blocks_kwargs["theme"] = _theme
+except (TypeError, ValueError):
+    _blocks_kwargs["theme"] = _theme
+
+with gr.Blocks(**_blocks_kwargs) as demo:
     gr.Markdown("# Hybrid RAG Lab")
     gr.Markdown("A production-quality RAG system using BM25, FAISS, Reciprocal Rank Fusion, Cross-Encoder reranking, and Gemini 3.8 Flash.")
     
@@ -276,4 +287,7 @@ with gr.Blocks(title="Hybrid RAG Lab", theme=gr.themes.Soft()) as demo:
             )
 
 if __name__ == "__main__":
-    demo.launch()
+    if "theme" in _blocks_kwargs:
+        demo.launch()
+    else:
+        demo.launch(theme=_theme)

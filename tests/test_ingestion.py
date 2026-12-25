@@ -116,7 +116,7 @@ def test_ingest_pdf_end_to_end_with_real_pymupdf(tmp_path):
     assert storage.get_chunk(ids[1])["metadata"]["page_number"] == 2
 
 
-def test_ingest_url_strips_boilerplate_and_handles_http_errors():
+def test_ingest_url_strips_boilerplate_and_sends_user_agent():
     html = b"""
     <html>
       <head><style>.x{}</style><script>alert(1)</script></head>
@@ -129,13 +129,39 @@ def test_ingest_url_strips_boilerplate_and_handles_http_errors():
     """
     resp = MagicMock()
     resp.content = html
+    resp.headers = {"Content-Type": "text/html; charset=utf-8"}
     resp.raise_for_status.return_value = None
 
-    with patch.object(ingestion.requests, "get", return_value=resp):
+    with patch.object(ingestion.requests, "get", return_value=resp) as mock_get:
         ids = ingestion.ingest_url("https://example.com/rag")
 
+    assert mock_get.call_args.kwargs["headers"]["User-Agent"] == ingestion.URL_USER_AGENT
     assert len(ids) == 1
     chunk_text = storage.get_chunk(ids[0])["text"]
     assert "BM25 handles exact keyword queries cleanly." in chunk_text
     assert "Menu link" not in chunk_text
     assert "Copyright notice" not in chunk_text
+
+
+def test_ingest_url_rejects_invalid_scheme_and_binary_content_type():
+    with pytest.raises(ingestion.IngestionError, match="http:// and https://"):
+        ingestion.ingest_url("file:///etc/passwd")
+
+    with pytest.raises(ingestion.IngestionError, match="http:// and https://"):
+        ingestion.ingest_url("not-a-url")
+
+    pdf_resp = MagicMock()
+    pdf_resp.headers = {"Content-Type": "application/pdf"}
+    pdf_resp.raise_for_status.return_value = None
+    with patch.object(ingestion.requests, "get", return_value=pdf_resp):
+        with pytest.raises(ingestion.IngestionError, match="unsupported content type"):
+            ingestion.ingest_url("https://example.com/paper.pdf")
+
+    plain_resp = MagicMock()
+    plain_resp.headers = {"Content-Type": "text/plain; charset=utf-8"}
+    plain_resp.text = "Plain text document body."
+    plain_resp.raise_for_status.return_value = None
+    with patch.object(ingestion.requests, "get", return_value=plain_resp):
+        ids = ingestion.ingest_url("https://example.com/notes.txt")
+    assert len(ids) == 1
+    assert storage.get_chunk(ids[0])["text"] == "Plain text document body."
