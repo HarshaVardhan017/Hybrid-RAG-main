@@ -106,7 +106,7 @@ rag_hybrid/
 │
 ├── app.py          # Gradio Web UI and main application entry point
 ├── pipeline.py     # run_pipeline(): the query path and its ablation modes
-├── ingestion.py    # Document parsing (pdfplumber, bs4) and chunking logic
+├── ingestion.py    # Document parsing (PyMuPDF, bs4) and chunking logic
 ├── indexing.py     # Index building for BM25 and FAISS FlatIP (cosine similarity)
 ├── retrieval.py    # Independent lexical and semantic search executors
 ├── fusion.py       # RRF and Weighted fusion combination equations

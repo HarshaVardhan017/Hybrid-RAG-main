@@ -1,7 +1,7 @@
 import re
 import requests
 from bs4 import BeautifulSoup
-import pdfplumber
+import pymupdf
 from transformers import AutoTokenizer
 from typing import List, Optional, Tuple
 
@@ -129,16 +129,24 @@ def ingest_pdf(file_path: str, doc_name: str, failed_pages: Optional[List[int]] 
     logger.info(f"Ingesting PDF: {doc_name}")
     chunk_ids = []
     try:
-        pdf = pdfplumber.open(file_path)
-        pages = pdf.pages
+        pdf = pymupdf.open(file_path, filetype="pdf")
+        if pdf.needs_pass:
+            pdf.close()
+            raise ValueError("PDF is password-protected")
     except Exception as e:
         logger.error(f"Error opening PDF {file_path}: {e}")
         raise IngestionError(f"could not open the PDF ({str(e) or type(e).__name__})") from e
 
     with pdf:
-        for i, page in enumerate(pages):
+        for i in range(len(pdf)):
             try:
-                text = page.extract_text()
+                page = pdf.load_page(i)
+                blocks = [
+                    block[4].strip()
+                    for block in page.get_text("blocks")
+                    if block[6] == 0 and block[4].strip()
+                ]
+                text = "\n\n".join(blocks)
                 if text:
                     # Treat each page's text as a segment to chunk to maintain page metadata
                     page_chunk_ids = split_into_chunks(text, source="PDF", doc_name=doc_name, page_number=i+1)
