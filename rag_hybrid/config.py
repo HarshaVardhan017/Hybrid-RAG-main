@@ -39,9 +39,9 @@ LOCAL_MODEL_REVISION = "main"  # Set to a commit hash to pin the weights
 LOCAL_DEVICE = "auto"  # "auto", "cuda" or "cpu"
 LOCAL_MAX_NEW_TOKENS = 512
 
-# Groundedness verifier
+# Groundedness verifier ("auto", "cuda", or "cpu"; auto uses GPU if available with CPU fallback)
 NLI_MODEL_NAME = "cross-encoder/nli-deberta-v3-small"
-NLI_DEVICE = "cpu"  # Leaves GPU memory for the generator
+NLI_DEVICE = os.environ.get("NLI_DEVICE", "auto")
 
 # Persistence directory for saved chunks and cached embeddings (set to "" to disable)
 PERSIST_DIR = os.environ.get("RAG_DATA_DIR", "data")

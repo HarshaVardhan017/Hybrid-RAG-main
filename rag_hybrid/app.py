@@ -4,7 +4,7 @@ import gradio as gr
 import pandas as pd
 from typing import List
 
-from rag_hybrid.ingestion import ingest_pdf, ingest_url, ingest_text, IngestionError
+from rag_hybrid.ingestion import ingest_pdf, ingest_text_file, ingest_url, ingest_text, IngestionError
 from rag_hybrid.indexing import indexer
 from rag_hybrid.pipeline import run_pipeline, IndexNotBuiltError, MODES
 from rag_hybrid.storage import storage
@@ -68,19 +68,23 @@ def _index_status(what: str, chunks_before: int) -> str:
     _persist()
     return f"{what} {added} chunks. Index built."
 
-def handle_index_pdf(pdf_files):
-    if not pdf_files:
-        return _indexing_outputs("No PDFs provided.")
+def handle_index_pdf(files):
+    if not files:
+        return _indexing_outputs("No files provided.")
     chunks_before = len(storage.chunks)
     read = 0
     problems = []
-    for pdf in pdf_files:
+    for file_obj in files:
         # Gradio passes the path of a temporary copy
-        path = getattr(pdf, "name", pdf)
+        path = getattr(file_obj, "name", file_obj)
         name = os.path.basename(path)
+        ext = os.path.splitext(name)[1].lower()
         failed_pages = []
         try:
-            ids = ingest_pdf(path, name, failed_pages)
+            if ext in (".txt", ".md"):
+                ids = ingest_text_file(path, name)
+            else:
+                ids = ingest_pdf(path, name, failed_pages)
         except IngestionError as e:
             problems.append(f"{name}: {e}")
             continue
@@ -90,7 +94,7 @@ def handle_index_pdf(pdf_files):
             read += 1
         elif not failed_pages:
             problems.append(f"{name}: {NO_TEXT}")
-    status = _index_status(f"Indexed {read} of {len(pdf_files)} PDFs, resulting in", chunks_before) if read else "Nothing was indexed."
+    status = _index_status(f"Indexed {read} of {len(files)} file(s), resulting in", chunks_before) if read else "Nothing was indexed."
     return _indexing_outputs("\n".join([status] + problems))
 
 def handle_index_text(text: str):
@@ -273,8 +277,8 @@ with gr.Blocks(**_blocks_kwargs) as demo:
             
             with gr.Row():
                 with gr.Column():
-                    pdf_input = gr.File(label="Upload PDF(s)", file_types=[".pdf"], file_count="multiple")
-                    pdf_btn = gr.Button("Index PDF(s)")
+                    pdf_input = gr.File(label="Upload PDF / TXT / MD", file_types=[".pdf", ".txt", ".md"], file_count="multiple")
+                    pdf_btn = gr.Button("Index File(s)")
                     
                 with gr.Column():
                     text_input = gr.Textbox(label="Raw Text", lines=5)

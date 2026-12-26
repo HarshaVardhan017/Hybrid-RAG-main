@@ -157,6 +157,11 @@ def ingest_pdf(file_path: str, doc_name: str, failed_pages: Optional[List[int]] 
                     if block[6] == 0 and block[4].strip()
                 ]
                 text = "\n\n".join(blocks)
+                if not text:
+                    fallback = page.get_text("text")
+                    text = fallback.strip() if isinstance(fallback, str) else ""
+                if not text:
+                    text = _ocr_page(page)
                 if text:
                     # Treat each page's text as a segment to chunk to maintain page metadata
                     page_chunk_ids = split_into_chunks(text, source="PDF", doc_name=doc_name, page_number=i+1)
@@ -167,7 +172,55 @@ def ingest_pdf(file_path: str, doc_name: str, failed_pages: Optional[List[int]] 
                     failed_pages.append(i+1)
     return chunk_ids
 
+def ingest_text_file(file_path: str, doc_name: str) -> List[int]:
+    """
+    Reads a UTF-8 .txt or .md file, chunks it, and adds it to storage.
+
+    Raises:
+        IngestionError: If the file cannot be read.
+    """
+    logger.info(f"Ingesting text file: {doc_name}")
+    try:
+        with open(file_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except Exception as e:
+        logger.error(f"Error reading file {file_path}: {e}")
+        raise IngestionError(f"could not read the file ({str(e) or type(e).__name__})") from e
+    return split_into_chunks(text, source="FILE", doc_name=doc_name)
+
 URL_USER_AGENT = "Hybrid-RAG-Lab/1.0 (+https://github.com/HarshaVardhan017/Hybrid-RAG-main)"
+MAX_URL_BYTES = 5 * 1024 * 1024  # 5 MB safety cap for fetched web pages
+
+_ocr_engine = None
+_ocr_unavailable = False
+
+def _get_ocr_engine():
+    """Loads RapidOCR lazily on first scanned/image-only PDF page."""
+    global _ocr_engine, _ocr_unavailable
+    if _ocr_unavailable:
+        return None
+    if _ocr_engine is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+
+            logger.info("Loading RapidOCR engine for image-only PDF page...")
+            _ocr_engine = RapidOCR()
+        except ImportError:
+            _ocr_unavailable = True
+            logger.warning("rapidocr-onnxruntime is not installed; skipping OCR for image-only PDF pages.")
+            return None
+    return _ocr_engine
+
+def _ocr_page(page) -> str:
+    """Renders a PDF page at 200 DPI and extracts text with RapidOCR if available."""
+    engine = _get_ocr_engine()
+    if engine is None:
+        return ""
+    pix = page.get_pixmap(dpi=200)
+    result, _ = engine(pix.tobytes("png"))
+    if not result:
+        return ""
+    return "\n".join(line[1].strip() for line in result if len(line) > 1 and line[1].strip())
 
 def ingest_url(url: str) -> List[int]:
     """
@@ -184,21 +237,48 @@ def ingest_url(url: str) -> List[int]:
 
     logger.info(f"Ingesting URL: {url}")
     try:
-        response = requests.get(url, timeout=10, headers={"User-Agent": URL_USER_AGENT})
-        response.raise_for_status()
+        response = requests.get(url, timeout=10, headers={"User-Agent": URL_USER_AGENT}, stream=True)
+        try:
+            response.raise_for_status()
 
-        content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if content_type and not (content_type.startswith("text/") or content_type == "application/xhtml+xml"):
-            raise IngestionError(f"could not load the URL (unsupported content type: {content_type})")
+            content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if content_type and not (content_type.startswith("text/") or content_type == "application/xhtml+xml"):
+                raise IngestionError(f"could not load the URL (unsupported content type: {content_type})")
 
-        if content_type == "text/plain":
-            text = response.text
-        else:
-            soup = BeautifulSoup(response.content, "html.parser")
-            # Remove scripts, styles, nav, headers, footers
-            for tag in soup(["script", "style", "nav", "header", "footer", "aside"]):
-                tag.decompose()
-            text = str(soup.get_text(separator="\n\n"))
+            content_length = response.headers.get("Content-Length")
+            if isinstance(content_length, str) and content_length.isdigit() and int(content_length) > MAX_URL_BYTES:
+                raise IngestionError(f"could not load the URL (response exceeds {MAX_URL_BYTES // (1024 * 1024)} MB limit)")
+
+            chunks_buf = []
+            total_bytes = 0
+            iter_fn = getattr(response, "iter_content", None)
+            if callable(iter_fn):
+                for part in iter_fn(chunk_size=65536):
+                    if not isinstance(part, (bytes, bytearray)):
+                        break
+                    total_bytes += len(part)
+                    if total_bytes > MAX_URL_BYTES:
+                        raise IngestionError(
+                            f"could not load the URL (response exceeds {MAX_URL_BYTES // (1024 * 1024)} MB limit)"
+                        )
+                    chunks_buf.append(part)
+
+            raw_bytes = b"".join(chunks_buf) if chunks_buf else getattr(response, "content", b"")
+            if isinstance(raw_bytes, (bytes, bytearray)) and len(raw_bytes) > MAX_URL_BYTES:
+                raise IngestionError(f"could not load the URL (response exceeds {MAX_URL_BYTES // (1024 * 1024)} MB limit)")
+
+            if content_type == "text/plain":
+                text = raw_bytes.decode("utf-8", errors="replace") if chunks_buf else response.text
+            else:
+                soup = BeautifulSoup(raw_bytes, "html.parser")
+                # Remove scripts, styles, nav, headers, footers
+                for tag in soup(["script", "style", "nav", "header", "footer", "aside"]):
+                    tag.decompose()
+                text = str(soup.get_text(separator="\n\n"))
+        finally:
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                close_fn()
 
         return split_into_chunks(text, source="URL", doc_name=url)
     except IngestionError:

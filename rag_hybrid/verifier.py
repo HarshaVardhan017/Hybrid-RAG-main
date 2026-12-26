@@ -22,15 +22,36 @@ CITATION = re.compile(
     re.IGNORECASE,
 )
 
+# Common abbreviations whose trailing periods should not split sentences
+_ABBREV = re.compile(
+    r"\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|vs|etc|Fig|Eq|No|Inc|Ltd|St|e\.g|i\.e|U\.S|U\.K)\.",
+    re.IGNORECASE,
+)
+
+# Model refusal / abstention phrasing (skipped during NLI so honest refusals aren't penalized)
+ABSTENTION = re.compile(
+    r"\b(?:"
+    r"insufficient information"
+    r"|not enough information"
+    r"|does not (?:contain|provide|mention|specify|state|say|have)(?: enough)? (?:information|details|context|answer)"
+    r"|cannot be determined from"
+    r"|not mentioned in the (?:provided )?context"
+    r"|no information (?:is )?(?:provided|available|given)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 def split_sentences(answer: str) -> List[str]:
     """
     Splits an answer into sentences, dropping citations, markdown markers and
-    lead-ins that end with a colon.
+    lead-ins that end with a colon, while preserving common abbreviations.
     """
     sentences = []
     for line in CITATION.sub("", answer).split("\n"):
         line = re.sub(r"^\s*(?:[-*\u2022]\s+|\d+[.)]\s+|#+\s*)", "", line).replace("**", "")
-        for part in re.split(r"(?<=[.!?])\s+", line):
+        protected = _ABBREV.sub(lambda m: m.group(0).replace(".", "\x00"), line)
+        for part in re.split(r"(?<=[.!?])\s+", protected):
+            part = part.replace("\x00", ".")
             part = re.sub(r"\s+([.,;:!?])", r"\1", part).strip()
             if re.search(r"[^\W\d_]", part) and not part.endswith(":"):
                 sentences.append(part)
@@ -47,14 +68,29 @@ class GroundednessVerifier:
     def __init__(self):
         self.model = None
         self.tokenizer = None
+        self.device = "cpu"
 
     def _load(self):
+        import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-        logger.info(f"Loading NLI model: {NLI_MODEL_NAME}")
+        device = NLI_DEVICE
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        logger.info(f"Loading NLI model: {NLI_MODEL_NAME} on {device}")
         tokenizer = AutoTokenizer.from_pretrained(NLI_MODEL_NAME)
-        model = AutoModelForSequenceClassification.from_pretrained(NLI_MODEL_NAME).to(NLI_DEVICE).eval()
-        self.tokenizer, self.model = tokenizer, model
+        model = AutoModelForSequenceClassification.from_pretrained(NLI_MODEL_NAME)
+        try:
+            model = model.to(device)
+        except torch.cuda.OutOfMemoryError:
+            logger.warning("Not enough GPU memory for NLI model. Falling back to CPU.")
+            device = "cpu"
+            model = model.to("cpu")
+            torch.cuda.empty_cache()
+
+        model.eval()
+        self.tokenizer, self.model, self.device = tokenizer, model, device
 
     def _predict(self, premises: List[str], hypothesis: str) -> List[Dict[str, float]]:
         """Returns the label probabilities for each premise."""
@@ -66,7 +102,7 @@ class GroundednessVerifier:
         features = self.tokenizer(
             premises, [hypothesis] * len(premises),
             padding=True, truncation=True, max_length=512, return_tensors="pt",
-        ).to(NLI_DEVICE)
+        ).to(self.device)
         with torch.no_grad():
             probabilities = self.model(**features).logits.softmax(dim=-1).tolist()
 
@@ -91,6 +127,8 @@ class GroundednessVerifier:
 
         results = []
         for sentence in split_sentences(answer):
+            if ABSTENTION.search(sentence):
+                continue
             probs = self._predict([text for _, text in chunks], sentence)
             entailing = [i for i, p in enumerate(probs) if max(p, key=p.get) == "entailment"]
 

@@ -4,6 +4,7 @@ Answer generation with Gemini or a local open-weight model. Both get the same pr
 The Gemini SDK (google-genai) is imported only when the Gemini backend is used,
 so the local backend works without it.
 """
+import time
 from typing import List, Optional, Tuple
 
 from rag_hybrid.config import (
@@ -59,10 +60,19 @@ def build_prompt(query: str, retrieved_chunk_ids: Optional[List[int]],
                 SHORT_ANSWER + "If the context is not enough, reply: unknown." if answer_style == "short"
                 else "Instructions:\nCite chunk IDs. If insufficient information, say so."))
 
+GEMINI_MAX_RETRIES = 2
+GEMINI_RETRY_BACKOFF_SECONDS = 0.5
+_TRANSIENT_MARKERS = ("429", "503", "504", "rate limit", "resource_exhausted", "unavailable", "timeout", "temporarily")
+
+def _is_transient_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _TRANSIENT_MARKERS)
+
 def _generate_gemini(api_key: str, system: str, user: str) -> str:
     """
     Calls Gemini with a client created for this request only, so the key of one
     user is never stored in global state that another request could pick up.
+    Retries transient 429/503/timeout errors briefly with exponential backoff.
     """
     try:
         from google import genai
@@ -75,15 +85,26 @@ def _generate_gemini(api_key: str, system: str, user: str) -> str:
 
     client = genai.Client(api_key=api_key.strip())
     try:
-        response = client.models.generate_content(
-            model=GEMINI_MODEL_NAME,
-            contents=user,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                temperature=GENERATION_TEMPERATURE,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-            ),
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=GENERATION_TEMPERATURE,
+            max_output_tokens=MAX_OUTPUT_TOKENS,
         )
+        for attempt in range(GEMINI_MAX_RETRIES + 1):
+            try:
+                response = client.models.generate_content(
+                    model=GEMINI_MODEL_NAME,
+                    contents=user,
+                    config=config,
+                )
+                break
+            except Exception as e:
+                if attempt < GEMINI_MAX_RETRIES and _is_transient_error(e):
+                    delay = GEMINI_RETRY_BACKOFF_SECONDS * (2 ** attempt)
+                    logger.warning(f"Transient Gemini error (attempt {attempt + 1}): {e}. Retrying in {delay:.1f}s.")
+                    time.sleep(delay)
+                    continue
+                raise
     finally:
         client.close()
 
